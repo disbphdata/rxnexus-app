@@ -20,6 +20,12 @@ const PREDEFINED_DEPARTMENTS = [
     relatedKeywords: ['medicine', 'med', 'internal', 'อายุรกรรม', 'อายุรแพทย์', 'โรคทั่วไป', 'ความดัน', 'เบาหวาน', 'เมด']
   },
   {
+    value: 'Neurology',
+    nameEN: 'Neurology',
+    nameTH: 'Neurology (แผนกอายุรกรรมระบบประสาท)',
+    relatedKeywords: ['neuro', 'neuromed', 'ประสาท', 'นิวโร', 'สมอง', 'หลอดเลือด']
+  },
+  {
     value: 'Pediatrics',
     nameEN: 'Pediatrics',
     nameTH: 'Pediatrics (แผนกกุมารเวชกรรม)',
