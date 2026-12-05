@@ -2,14 +2,14 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
 import { Booking, formatDateToDMY } from '../types';
-import { ChevronLeft, ChevronRight, HelpCircle, Check, Clock, Loader, Calendar as CalIcon, Pill, Activity, Layers } from 'lucide-react';
+import { ChevronLeft, ChevronRight, HelpCircle, Check, Clock, Loader, Calendar as CalIcon, Pill, Activity, Layers, Syringe } from 'lucide-react';
 
 export default function QueueCalendar() {
   const { bookings, drugs, language, currentUser, deleteBooking } = useApp();
   const t = i18n[language];
 
-  // Selected mode filter tab: 'All' | 'General' | 'Oncology'
-  const [calendarTab, setCalendarTab] = useState<'All' | 'General' | 'Oncology'>('All');
+  // Selected mode filter tab: 'All' | 'General' | 'Oncology' | 'IV'
+  const [calendarTab, setCalendarTab] = useState<'All' | 'General' | 'Oncology' | 'IV'>('All');
 
   // Selected date reference for month navigation
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
@@ -102,6 +102,11 @@ export default function QueueCalendar() {
     hasGeneralDrug(b) ||
     ((hasOncologyDrug(b) || b.mode === 'Oncology') && isNonOncologyWard(b));
 
+  const isPharIVBooking = (b: Booking) => {
+    const loc = (b.pharmacyLocation || '').trim().toLowerCase();
+    return loc === 'phar iv' || loc === 'pharmacy iv';
+  };
+
   // Calculate month-level booking counts for filter badges
   const monthBookings = bookings.filter((b) => {
     if (!b.dateOfUse) return false;
@@ -115,10 +120,11 @@ export default function QueueCalendar() {
   const countAll = monthBookings.length;
   const countGeneral = monthBookings.filter((b) => isGeneralBooking(b)).length;
   const countOncology = monthBookings.filter((b) => isOncologyBooking(b)).length;
+  const countIV = monthBookings.filter((b) => isPharIVBooking(b)).length;
 
   return (
     <div className="space-y-6">
-      {/* Category Tabs: คิวทั้งหมด / คิวยาทั่วไป / คิวยามะเร็ง */}
+      {/* Category Tabs: คิวทั้งหมด / คิวยาทั่วไป / คิวยามะเร็ง / คิวยาเตรียม IV */}
       <div className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-xl border border-slate-200 shadow-sm">
         <button
           type="button"
@@ -173,6 +179,24 @@ export default function QueueCalendar() {
             {countOncology}
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setCalendarTab('IV')}
+          className={`px-4 py-2.5 rounded-lg text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+            calendarTab === 'IV'
+              ? 'bg-violet-600 text-white shadow-xs'
+              : 'bg-violet-50/70 text-violet-700 hover:bg-violet-100/80 border border-violet-200/60'
+          }`}
+        >
+          <Syringe className="w-4 h-4 shrink-0" />
+          <span>{language === 'TH' ? 'คิวยาเตรียม IV' : 'IV Prep Queue'}</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+            calendarTab === 'IV' ? 'bg-violet-700 text-white' : 'bg-violet-100 text-violet-800'
+          }`}>
+            {countIV}
+          </span>
+        </button>
       </div>
 
       {/* Calendar Header Control Pane */}
@@ -184,6 +208,8 @@ export default function QueueCalendar() {
               ? (language === 'TH' ? 'ปฏิทินคิวยาทั่วไป (General Meds)' : 'General Medication Queue Calendar')
               : calendarTab === 'Oncology'
               ? (language === 'TH' ? 'ปฏิทินคิวยามะเร็ง (Oncology Meds)' : 'Oncology Medication Queue Calendar')
+              : calendarTab === 'IV'
+              ? (language === 'TH' ? 'ปฏิทินคิวยาเตรียม IV (Pharmacy IV)' : 'Pharmacy IV Preparation Queue Calendar')
               : t.calTitle}
           </h2>
           <p className="text-[11px] text-slate-400 mt-0.5">{t.calSubtitle}</p>
@@ -257,6 +283,7 @@ export default function QueueCalendar() {
               if (b.dateOfUse !== dateStr) return false;
               if (calendarTab === 'General') return isGeneralBooking(b);
               if (calendarTab === 'Oncology') return isOncologyBooking(b);
+              if (calendarTab === 'IV') return isPharIVBooking(b);
               return true;
             });
             const isToday = new Date().toDateString() === dateObj.toDateString();
