@@ -5,7 +5,7 @@ import { Booking, formatDateToDMY } from '../types';
 import { ChevronLeft, ChevronRight, HelpCircle, Check, Clock, Loader, Calendar as CalIcon, Pill, Activity, Layers } from 'lucide-react';
 
 export default function QueueCalendar() {
-  const { bookings, language, currentUser, deleteBooking } = useApp();
+  const { bookings, drugs, language, currentUser, deleteBooking } = useApp();
   const t = i18n[language];
 
   // Selected mode filter tab: 'All' | 'General' | 'Oncology'
@@ -66,6 +66,42 @@ export default function QueueCalendar() {
     return `${yStr}-${mStr}-${dStr}`;
   };
 
+  const hasOncologyDrug = (b: Booking) =>
+    (b.medications || []).some((med) => {
+      const matchedDrug = drugs.find(
+        (d) => d.id === med.drugId || (med.stockCode && d.stockCode === med.stockCode)
+      );
+      return matchedDrug?.type === 'Oncology';
+    });
+
+  const isOncologyWard = (b: Booking) => {
+    const deptLower = (b.department || '').trim().toLowerCase();
+    return (
+      deptLower.includes('oncology') ||
+      deptLower.includes('มะเร็ง') ||
+      /\bonco\b/i.test(deptLower)
+    );
+  };
+
+  const hasGeneralDrug = (b: Booking) =>
+    (b.medications || []).some((med) => {
+      const matchedDrug = drugs.find(
+        (d) => d.id === med.drugId || (med.stockCode && d.stockCode === med.stockCode)
+      );
+      return matchedDrug?.type === 'General';
+    });
+
+  const isNonOncologyWard = (b: Booking) =>
+    (b.department || '').trim().length > 0 && !isOncologyWard(b);
+
+  const isOncologyBooking = (b: Booking) =>
+    hasOncologyDrug(b) || isOncologyWard(b) || b.mode === 'Oncology';
+
+  const isGeneralBooking = (b: Booking) =>
+    b.mode === 'General' ||
+    hasGeneralDrug(b) ||
+    ((hasOncologyDrug(b) || b.mode === 'Oncology') && isNonOncologyWard(b));
+
   // Calculate month-level booking counts for filter badges
   const monthBookings = bookings.filter((b) => {
     if (!b.dateOfUse) return false;
@@ -77,8 +113,8 @@ export default function QueueCalendar() {
   });
 
   const countAll = monthBookings.length;
-  const countGeneral = monthBookings.filter((b) => b.mode === 'General').length;
-  const countOncology = monthBookings.filter((b) => b.mode === 'Oncology').length;
+  const countGeneral = monthBookings.filter((b) => isGeneralBooking(b)).length;
+  const countOncology = monthBookings.filter((b) => isOncologyBooking(b)).length;
 
   return (
     <div className="space-y-6">
@@ -219,8 +255,8 @@ export default function QueueCalendar() {
             // Query bookings allocated on this dateOfUse filtered by active tab
             const dayBookings = bookings.filter((b) => {
               if (b.dateOfUse !== dateStr) return false;
-              if (calendarTab === 'General') return b.mode === 'General';
-              if (calendarTab === 'Oncology') return b.mode === 'Oncology';
+              if (calendarTab === 'General') return isGeneralBooking(b);
+              if (calendarTab === 'Oncology') return isOncologyBooking(b);
               return true;
             });
             const isToday = new Date().toDateString() === dateObj.toDateString();
@@ -254,7 +290,7 @@ export default function QueueCalendar() {
                 <div className="flex-1 space-y-0.5 md:space-y-1 overflow-y-auto max-h-[50px] md:max-h-[110px] xl:max-h-[135px] custom-mini-scroll">
                   {dayBookings.map((b) => {
                     const isAllClerkDelivered = b.clerkVerification.status === 'Ready-to-use';
-                    const isOnco = b.mode === 'Oncology';
+                    const isOnco = isOncologyBooking(b);
                     const isHeld = b.holdStatus?.isHeld === true;
 
                     let bgClass = '';

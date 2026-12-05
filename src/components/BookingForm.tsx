@@ -23,7 +23,7 @@ const PREDEFINED_DEPARTMENTS = [
     value: 'Neurology',
     nameEN: 'Neurology',
     nameTH: 'Neurology (แผนกอายุรกรรมระบบประสาท)',
-    relatedKeywords: ['neuro', 'neuromed', 'ประสาท', 'นิวโร', 'สมอง', 'หลอดเลือด']
+    relatedKeywords: ['ศูนย์สมอง', 'นิวโร', 'นิวไรไซน์', 'Neuro', 'สมอง', 'หลอดเลือด', 'นิวโรไซน์', 'neuromed', 'ประสาท']
   },
   {
     value: 'Pediatrics',
@@ -972,7 +972,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                         <span className="font-semibold text-slate-500">
                           {language === 'TH' ? 'คำที่เกี่ยวข้อง:' : 'Keywords:'}
                         </span>
-                        {dept.relatedKeywords.slice(0, 5).map((kw, idx) => (
+                        {dept.relatedKeywords.slice(0, 6).map((kw, idx) => (
                           <span key={idx} className="bg-slate-100 text-slate-600 px-1 rounded text-[9px]">
                             {kw}
                           </span>

@@ -44,6 +44,7 @@ export default function DataTable({
   const {
     currentUser,
     bookings,
+    drugs,
     language,
     verifyPharmacist,
     rejectPharmacistVerification,
@@ -101,6 +102,75 @@ export default function DataTable({
 
   const selectedImgZoomRef = useRef<HTMLDivElement | null>(null);
   const verifyImgZoomRef = useRef<HTMLDivElement | null>(null);
+  const [verifyImgNaturalSize, setVerifyImgNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [verifyViewportSize, setVerifyViewportSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [isPanningVerifyImg, setIsPanningVerifyImg] = useState(false);
+  const verifyPanStateRef = useRef<{
+    isDown: boolean;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({
+    isDown: false,
+    startX: 0,
+    startY: 0,
+    scrollLeft: 0,
+    scrollTop: 0
+  });
+
+  const updateVerifyZoom = (getNextZoom: (prev: number) => number) => {
+    setVerifyImageZoom((prev) => {
+      const next = Math.min(5, Math.max(0.5, Number(getNextZoom(prev).toFixed(2))));
+      if (next === prev) return prev;
+      const container = verifyImgZoomRef.current;
+      if (container && prev > 0) {
+        const ratio = next / prev;
+        const centerX = container.scrollLeft + container.clientWidth / 2;
+        const centerY = container.scrollTop + container.clientHeight / 2;
+        requestAnimationFrame(() => {
+          const el = verifyImgZoomRef.current;
+          if (!el) return;
+          el.scrollLeft = Math.max(0, centerX * ratio - el.clientWidth / 2);
+          el.scrollTop = Math.max(0, centerY * ratio - el.clientHeight / 2);
+        });
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    setVerifyImageZoom(1);
+    setVerifyImgNaturalSize(null);
+    setIsPanningVerifyImg(false);
+
+    const el = verifyImgZoomRef.current;
+    if (!activeVerifyingBooking || !el) return;
+
+    const updateSize = () => {
+      setVerifyViewportSize({ width: el.clientWidth, height: el.clientHeight });
+    };
+    updateSize();
+
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    resizeObserver?.observe(el);
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.deltaY < 0) {
+        updateVerifyZoom((prev) => prev + 0.2);
+      } else {
+        updateVerifyZoom((prev) => prev - 0.2);
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      resizeObserver?.disconnect();
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [activeVerifyingBooking?.id]);
 
   useEffect(() => {
     if (searchResetTabNonce > 0) {
@@ -155,11 +225,25 @@ export default function DataTable({
 
   // Filter queues
   const filteredBookings = bookings.filter((b) => {
+    const hasOncologyDrug = (b.medications || []).some((med) => {
+      const matchedDrug = drugs.find(
+        (d) => d.id === med.drugId || (med.stockCode && d.stockCode === med.stockCode)
+      );
+      return matchedDrug?.type === 'Oncology';
+    });
+    const deptLower = (b.department || '').trim().toLowerCase();
+    const isOncologyWard =
+      deptLower.includes('oncology') ||
+      deptLower.includes('มะเร็ง') ||
+      /\bonco\b/i.test(deptLower);
+
     let belongsToTab = false;
     if (activeTab === 'All') {
       belongsToTab = true;
-    } else if (activeTab === 'General' || activeTab === 'Oncology') {
-      belongsToTab = b.mode === activeTab;
+    } else if (activeTab === 'General') {
+      belongsToTab = b.mode === 'General' && !hasOncologyDrug;
+    } else if (activeTab === 'Oncology') {
+      belongsToTab = hasOncologyDrug || isOncologyWard || b.mode === 'Oncology';
     } else if (activeTab === 'Hold') {
       belongsToTab = b.holdStatus?.isHeld === true;
     } else if (activeTab === 'Rejected') {
@@ -1429,13 +1513,27 @@ export default function DataTable({
       )}
 
       {/* 4. Side-by-Side Pharmacist Verification Modal */}
-      {activeVerifyingBooking && (
-        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-fade-in overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full flex flex-col md:flex-row overflow-hidden max-h-[90vh]">
+      {activeVerifyingBooking && (() => {
+        const availW = Math.max(220, verifyViewportSize.width - 24);
+        const availH = Math.max(220, verifyViewportSize.height - 24);
+        const verifyFittedImgSize =
+          verifyImgNaturalSize && verifyViewportSize.width > 0 && verifyViewportSize.height > 0
+            ? (() => {
+                const ratio = Math.min(availW / verifyImgNaturalSize.width, availH / verifyImgNaturalSize.height);
+                return {
+                  width: Math.max(1, Math.round(verifyImgNaturalSize.width * ratio)),
+                  height: Math.max(1, Math.round(verifyImgNaturalSize.height * ratio))
+                };
+              })()
+            : null;
+
+        return (
+        <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-[96vw] 2xl:max-w-[1540px] w-full h-[94vh] max-h-[94vh] flex flex-col md:flex-row overflow-hidden">
             
             {/* Left Side: Prescription Scan (Picture Left) */}
-            <div className="flex-1 bg-slate-50 p-5 flex flex-col justify-between border-r border-slate-100 overflow-y-auto max-h-[45vh] md:max-h-none">
-              <div className="mb-3 flex justify-between items-center">
+            <div className="h-[50%] md:h-full md:flex-[1.35] min-w-0 min-h-0 bg-slate-50 p-3.5 md:p-5 flex flex-col border-b md:border-b-0 md:border-r border-slate-200">
+              <div className="mb-2.5 flex justify-between items-center gap-2 shrink-0 flex-wrap">
                 <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
                   {language === 'TH' ? 'รูปภาพใบสั่งยาต้นฉบับ / PRESCRIPTION IMAGE' : 'PRESCRIPTION DOCUMENT SCAN'}
                 </span>
@@ -1446,18 +1544,18 @@ export default function DataTable({
                     <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 text-xs shadow-3xs">
                       <button
                         type="button"
-                        onClick={() => setVerifyImageZoom((prev) => Math.max(0.5, prev - 0.25))}
+                        onClick={() => updateVerifyZoom((prev) => prev - 0.25)}
                         className="p-1 hover:bg-slate-100 rounded text-slate-600 transition-colors cursor-pointer"
                         title="Zoom Out (-)"
                       >
                         <ZoomOut className="w-3.5 h-3.5" />
                       </button>
-                      <span className="font-mono font-bold text-blue-600 min-w-[38px] text-center text-[10px]">
+                      <span className="font-mono font-bold text-blue-600 min-w-[42px] text-center text-[10.5px]">
                         {Math.round(verifyImageZoom * 100)}%
                       </span>
                       <button
                         type="button"
-                        onClick={() => setVerifyImageZoom((prev) => Math.min(4, prev + 0.25))}
+                        onClick={() => updateVerifyZoom((prev) => prev + 0.25)}
                         className="p-1 hover:bg-slate-100 rounded text-slate-600 transition-colors cursor-pointer"
                         title="Zoom In (+)"
                       >
@@ -1465,7 +1563,12 @@ export default function DataTable({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setVerifyImageZoom(1)}
+                        onClick={() => {
+                          setVerifyImageZoom(1);
+                          if (verifyImgZoomRef.current) {
+                            verifyImgZoomRef.current.scrollTo({ top: 0, left: 0 });
+                          }
+                        }}
                         className="p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
                         title="Reset (100%)"
                       >
@@ -1481,109 +1584,159 @@ export default function DataTable({
               </div>
               
               <div 
-                ref={(el) => {
-                  if (el && el !== verifyImgZoomRef.current) {
-                    verifyImgZoomRef.current = el;
-                    el.addEventListener(
-                      'wheel',
-                      (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (e.deltaY < 0) {
-                          setVerifyImageZoom((prev) => Math.min(4, prev + 0.2));
-                        } else {
-                          setVerifyImageZoom((prev) => Math.max(0.5, prev - 0.2));
-                        }
-                      },
-                      { passive: false }
-                    );
-                  }
+                ref={verifyImgZoomRef}
+                onMouseDown={(e) => {
+                  const el = verifyImgZoomRef.current;
+                  if (!el || !activeVerifyingBooking.prescriptionImage) return;
+                  verifyPanStateRef.current = {
+                    isDown: true,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    scrollLeft: el.scrollLeft,
+                    scrollTop: el.scrollTop
+                  };
+                  setIsPanningVerifyImg(true);
                 }}
-                className="flex-1 flex items-center justify-center bg-white rounded-xl border border-slate-200/60 p-4 shadow-3xs min-h-[250px] overflow-auto relative"
+                onMouseMove={(e) => {
+                  const el = verifyImgZoomRef.current;
+                  if (!el || !verifyPanStateRef.current.isDown) return;
+                  e.preventDefault();
+                  const dx = e.clientX - verifyPanStateRef.current.startX;
+                  const dy = e.clientY - verifyPanStateRef.current.startY;
+                  el.scrollLeft = verifyPanStateRef.current.scrollLeft - dx;
+                  el.scrollTop = verifyPanStateRef.current.scrollTop - dy;
+                }}
+                onMouseUp={() => {
+                  verifyPanStateRef.current.isDown = false;
+                  setIsPanningVerifyImg(false);
+                }}
+                onMouseLeave={() => {
+                  verifyPanStateRef.current.isDown = false;
+                  setIsPanningVerifyImg(false);
+                }}
+                className={`flex-1 min-h-0 bg-slate-100/70 rounded-xl border border-slate-200/80 shadow-inner overflow-auto relative select-none ${
+                  activeVerifyingBooking.prescriptionImage
+                    ? (isPanningVerifyImg ? 'cursor-grabbing' : 'cursor-grab')
+                    : ''
+                }`}
               >
                 {activeVerifyingBooking.prescriptionImage ? (
-                  <img
-                    src={activeVerifyingBooking.prescriptionImage}
-                    alt="Prescription document"
-                    className="max-h-[380px] w-auto object-contain rounded-lg transition-transform duration-150 ease-out cursor-grab active:cursor-grabbing"
-                    style={{ transform: `scale(${verifyImageZoom})` }}
-                    referrerPolicy="no-referrer"
-                  />
+                  <div className="min-w-full min-h-full w-max h-max flex items-center justify-center p-3">
+                    <img
+                      src={activeVerifyingBooking.prescriptionImage}
+                      alt="Prescription document"
+                      draggable={false}
+                      onLoad={(e) => {
+                        const img = e.currentTarget;
+                        if (img.naturalWidth && img.naturalHeight) {
+                          setVerifyImgNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+                        }
+                      }}
+                      className={
+                        verifyFittedImgSize
+                          ? 'block object-contain rounded-lg select-none shadow-xs bg-white'
+                          : 'max-h-full max-w-full w-auto h-auto object-contain rounded-lg select-none shadow-xs bg-white'
+                      }
+                      style={
+                        verifyFittedImgSize
+                          ? {
+                              width: `${Math.round(verifyFittedImgSize.width * verifyImageZoom)}px`,
+                              height: `${Math.round(verifyFittedImgSize.height * verifyImageZoom)}px`,
+                              maxWidth: 'none',
+                              maxHeight: 'none'
+                            }
+                          : undefined
+                      }
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
                 ) : (
-                  <div className="text-center p-8 text-slate-400 space-y-2">
-                    <span className="text-4xl block">📋</span>
-                    <p className="text-xs font-bold text-slate-500">
-                      {language === 'TH' ? 'ไม่มีการอัปโหลดไฟล์สแกนใบสั่งยา' : 'No prescription scan uploaded'}
-                    </p>
-                    <p className="text-[10px] text-slate-400">
-                      {language === 'TH' ? 'ใช้ใบจองยาแบบดั้งเดิมในการประเมินความปลอดภัยคนไข้' : 'Verify order using clinical profile ledger instead'}
-                    </p>
+                  <div className="min-h-full flex items-center justify-center p-8 text-center text-slate-400">
+                    <div className="space-y-2">
+                      <span className="text-4xl block">📋</span>
+                      <p className="text-xs font-bold text-slate-500">
+                        {language === 'TH' ? 'ไม่มีการอัปโหลดไฟล์สแกนใบสั่งยา' : 'No prescription scan uploaded'}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        {language === 'TH' ? 'ใช้ใบจองยาแบบดั้งเดิมในการประเมินความปลอดภัยคนไข้' : 'Verify order using clinical profile ledger instead'}
+                      </p>
+                    </div>
                   </div>
                 )}
               </div>
-              <div className="mt-3 text-center text-[10px] text-slate-400 font-mono">
-                RxNexus Zero-Error Verification Engine
+              <div className="mt-2.5 flex items-center justify-between text-[10px] text-slate-400 font-sans shrink-0 px-1">
+                <span>
+                  {activeVerifyingBooking.prescriptionImage
+                    ? (language === 'TH'
+                        ? 'ลากภาพเพื่อเลื่อนดูอิสระ หรือใช้ Scrollbar • หมุนลูกกลิ้งเมาส์เพื่อซูม (50%–500%)'
+                        : 'Drag or scroll to pan freely • Mouse wheel to zoom (50%–500%)')
+                    : ''}
+                </span>
+                <span className="font-mono">RxNexus Zero-Error Verification Engine</span>
               </div>
             </div>
 
             {/* Right Side: Details and Setup Inputs (Details Right) */}
-            <div className="flex-1 p-5 md:p-6 flex flex-col justify-between overflow-y-auto max-h-[45vh] md:max-h-none space-y-4">
-              <div className="space-y-4">
-                <div className="border-b border-slate-150 pb-3">
-                  <h3 className="font-extrabold text-sm text-blue-900 uppercase flex items-center gap-2">
+            <div className="h-[50%] md:h-full md:flex-1 min-w-0 min-h-0 p-4 md:p-6 flex flex-col justify-between overflow-hidden gap-3">
+              <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-4 custom-mini-scroll">
+                <div className="border-b border-slate-200 pb-3">
+                  <h3 className="font-extrabold text-base md:text-lg text-blue-900 uppercase flex items-center gap-2">
                     <span>🔬</span> {language === 'TH' ? 'ประเมินและตรวจสอบใบสั่งยา (Verify Rx)' : 'Clinical Prescription Verification'}
                   </h3>
-                  <p className="text-[10.5px] text-slate-500 mt-1">
+                  <p className="text-xs md:text-sm text-slate-500 mt-1">
                     {language === 'TH' ? 'ทบทวนคำสั่งจองยา ตรวจสอบปริมาณ ขนาด และความถูกต้องของเวชภัณฑ์ยา' : 'Review reservation quantities, clinical targets and approve drug preparation.'}
                   </p>
                 </div>
 
                 {/* Patient Profile */}
-                <div className="bg-slate-50/75 rounded-xl p-3 border border-slate-100 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-[9px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'ข้อมูลคนไข้' : 'Patient Name'}</span>
-                    <span className="font-bold text-slate-800 text-[13px]">{activeVerifyingBooking.patientName}</span>
+                <div className="bg-slate-50/75 rounded-xl p-3.5 border border-slate-100 grid grid-cols-2 gap-3 text-sm">
+                  <div className="min-w-0">
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'ข้อมูลคนไข้' : 'Patient Name'}</span>
+                    <span className="font-bold text-slate-800 text-sm md:text-base break-words block">{activeVerifyingBooking.patientName}</span>
                   </div>
-                  <div>
-                    <span className="text-[9px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'หมายเลข HN' : 'Hospital Number (HN)'}</span>
-                    <span className="font-mono font-bold text-blue-700 text-[13px]">{activeVerifyingBooking.hn}</span>
+                  <div className="min-w-0">
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'หมายเลข HN' : 'Hospital Number (HN)'}</span>
+                    <span className="font-mono font-bold text-blue-700 text-sm md:text-base block">{activeVerifyingBooking.hn}</span>
                   </div>
-                  <div>
-                    <span className="text-[9px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'วันที่สั่งใช้ยาจริง' : 'Date of Use'}</span>
-                    <span className="font-semibold text-slate-700">{formatDateToDMY(activeVerifyingBooking.dateOfUse)}</span>
+                  <div className="min-w-0">
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'วันที่สั่งใช้ยาจริง' : 'Date of Use'}</span>
+                    <span className="font-semibold text-slate-700 text-sm block">{formatDateToDMY(activeVerifyingBooking.dateOfUse)}</span>
                   </div>
-                  <div>
-                    <span className="text-[9px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'แผนกที่สั่งใช้ยา' : 'Department'}</span>
-                    <span className="font-semibold text-slate-700">{activeVerifyingBooking.department}</span>
+                  <div className="min-w-0">
+                    <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'แผนกที่สั่งใช้ยา' : 'Department'}</span>
+                    <span className="font-semibold text-slate-700 text-sm break-words block">{activeVerifyingBooking.department}</span>
                   </div>
                   {activeVerifyingBooking.regimen && (
                     <div className="col-span-2 border-t border-slate-200/50 pt-2 mt-1">
-                      <span className="text-[9px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'สูตรยาจองการรักษา (Regimen)' : 'Treatment Regimen'}</span>
-                      <span className="font-semibold text-purple-700 font-mono text-[11px]">{activeVerifyingBooking.regimen}</span>
+                      <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'สูตรยาจองการรักษา (Regimen)' : 'Treatment Regimen'}</span>
+                      <span className="font-semibold text-purple-700 font-mono text-xs md:text-sm break-words block">{activeVerifyingBooking.regimen}</span>
                     </div>
                   )}
                 </div>
 
-                {/* Medications Table */}
-                <div className="space-y-1.5">
-                  <span className="text-[10px] uppercase font-extrabold tracking-wide text-slate-400 block">
-                    {language === 'TH' ? 'รายการเวชภัณฑ์ยาที่สั่งสำรอง' : 'ORDERED MEDICINES'}
+                {/* Medications Table (Bounded Scroll Container) */}
+                <div className="space-y-1.5 min-w-0">
+                  <span className="text-xs uppercase font-extrabold tracking-wide text-slate-500 flex items-center justify-between">
+                    <span>{language === 'TH' ? 'รายการเวชภัณฑ์ยาที่สั่งสำรอง' : 'ORDERED MEDICINES'}</span>
+                    <span className="font-mono text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full">
+                      {activeVerifyingBooking.medications.length} {language === 'TH' ? 'รายการ' : 'items'}
+                    </span>
                   </span>
-                  <div className="border border-slate-200/60 rounded-xl overflow-hidden shadow-3xs">
-                    <table className="w-full text-left text-[11px] border-collapse bg-white">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-150 text-[9.5px] uppercase font-extrabold text-slate-500">
-                          <th className="p-2.5">Medication Name</th>
-                          <th className="p-2.5 text-center">Qty</th>
-                          <th className="p-2.5 text-right">Price</th>
+                  <div className="border border-slate-200/80 rounded-xl overflow-y-auto overflow-x-auto max-h-[210px] md:max-h-[270px] shadow-3xs bg-white custom-mini-scroll">
+                    <table className="w-full text-left text-xs md:text-sm border-collapse bg-white">
+                      <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_rgba(226,232,240,1)]">
+                        <tr className="text-[11px] uppercase font-extrabold text-slate-500">
+                          <th className="p-3">Medication Name</th>
+                          <th className="p-3 text-center whitespace-nowrap">Qty</th>
+                          <th className="p-3 text-right whitespace-nowrap">Price</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
                         {activeVerifyingBooking.medications.map((m, idx) => (
-                          <tr key={idx} className="hover:bg-slate-50/55">
-                            <td className="p-2.5 font-bold text-slate-800">{m.drugName}</td>
-                            <td className="p-2.5 text-center font-bold text-blue-600">{m.quantity}</td>
-                            <td className="p-2.5 text-right font-semibold">฿{m.totalPrice.toLocaleString()}</td>
+                          <tr key={idx} className="hover:bg-slate-50/60">
+                            <td className="p-3 font-bold text-slate-800 break-words leading-snug">{m.drugName}</td>
+                            <td className="p-3 text-center font-bold text-blue-600 whitespace-nowrap">{m.quantity}</td>
+                            <td className="p-3 text-right font-semibold whitespace-nowrap">฿{m.totalPrice.toLocaleString()}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1594,13 +1747,13 @@ export default function DataTable({
                 {/* Rejecting Mode or Verification Mode */}
                 {isRejectingMode ? (
                   <div className="bg-rose-50/70 border border-rose-200 p-4 rounded-xl space-y-3 font-sans animate-fade-in">
-                    <div className="flex items-center gap-2 text-rose-800 font-bold text-xs uppercase tracking-tight">
+                    <div className="flex items-center gap-2 text-rose-800 font-bold text-sm uppercase tracking-tight">
                       <XCircle className="w-4 h-4 text-rose-600" />
                       <span>{language === 'TH' ? 'ระบุเหตุผล Verify ไม่ผ่าน (แจ้งเตือนผู้จอง)' : 'Specify Reason for Rejection'}</span>
                     </div>
 
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                      <label className="block text-xs font-bold text-slate-600 uppercase mb-1.5">
                         {language === 'TH' ? 'เลือกเหตุผลหลัก *' : 'Select Main Reason *'}
                       </label>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
@@ -1615,7 +1768,7 @@ export default function DataTable({
                             key={preset}
                             type="button"
                             onClick={() => setRejectReasonPreset(preset)}
-                            className={`p-2 rounded-lg text-left text-[11px] font-semibold border transition-all cursor-pointer ${
+                            className={`p-2.5 rounded-lg text-left text-xs font-semibold border transition-all cursor-pointer ${
                               rejectReasonPreset === preset
                                 ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
                                 : 'bg-white text-slate-700 border-slate-200 hover:bg-rose-50/50'
@@ -1629,7 +1782,7 @@ export default function DataTable({
 
                     {rejectReasonPreset === 'อื่นๆ (ระบุเพิ่มเติม)' && (
                       <div>
-                        <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                        <label className="block text-xs font-bold text-slate-600 uppercase mb-1">
                           {language === 'TH' ? 'ระบุเหตุผลอื่นๆ *' : 'Custom Reason *'}
                         </label>
                         <input
@@ -1638,13 +1791,13 @@ export default function DataTable({
                           value={rejectReasonCustom}
                           onChange={(e) => setRejectReasonCustom(e.target.value)}
                           placeholder="e.g. รายการยานี้ต้องมีผล CrCl ล่าสุดก่อนจัดสรร"
-                          className="w-full bg-white border border-slate-250 p-2 rounded-lg text-xs font-semibold focus:outline-hidden focus:border-rose-500"
+                          className="w-full bg-white border border-slate-250 p-2.5 rounded-lg text-sm font-semibold focus:outline-hidden focus:border-rose-500"
                         />
                       </div>
                     )}
 
                     <div>
-                      <label className="block text-[10px] font-bold text-rose-700 uppercase mb-1">
+                      <label className="block text-xs font-bold text-rose-700 uppercase mb-1">
                         {language === 'TH' ? 'Note ระบุปัญหาที่พบ / คำแนะนำสำหรับผู้จองยา * (บังคับกรอก)' : 'Rejection Note / Problem Details * (Required)'}
                       </label>
                       <textarea
@@ -1653,7 +1806,7 @@ export default function DataTable({
                         value={rejectNote}
                         onChange={(e) => setRejectNote(e.target.value)}
                         placeholder={language === 'TH' ? 'กรุณาระบุปัญหาที่พบ เช่น ขาด Omeprazole 20mg 1x1 ac กรุณาแก้ไขแล้วส่งจองใหม่' : 'Required: Specify issue / correction instructions for requester.'}
-                        className="w-full bg-white border border-rose-300 p-2 rounded-lg text-xs font-medium focus:outline-hidden focus:border-rose-500"
+                        className="w-full bg-white border border-rose-300 p-2.5 rounded-lg text-sm font-medium focus:outline-hidden focus:border-rose-500"
                       />
                     </div>
                   </div>
@@ -1661,13 +1814,13 @@ export default function DataTable({
                   <>
                     {/* Previous rejection note if this is a resubmitted order */}
                     {activeVerifyingBooking.pharmacistVerification?.reverifyRequested && (
-                      <div className="bg-purple-50 border border-purple-200 p-3 rounded-xl text-xs space-y-1">
-                        <span className="font-extrabold text-purple-900 flex items-center gap-1">
-                          <RotateCcw className="w-3.5 h-3.5 text-purple-600" />
+                      <div className="bg-purple-50 border border-purple-200 p-3.5 rounded-xl text-xs md:text-sm space-y-1">
+                        <span className="font-extrabold text-purple-900 flex items-center gap-1.5">
+                          <RotateCcw className="w-4 h-4 text-purple-600" />
                           <span>{language === 'TH' ? 'รายการนี้ส่งมา Re-verify หลังได้รับการแก้ไขแล้ว' : 'Resubmitted Order for Re-verify'}</span>
                         </span>
                         {activeVerifyingBooking.pharmacistVerification?.rejectionReason && (
-                          <p className="text-purple-800 text-[11px]">
+                          <p className="text-purple-800 text-xs">
                             {language === 'TH' ? 'เหตุผลเดิมที่ไม่ผ่าน' : 'Previous Rejection Reason'}: <span className="font-bold">{activeVerifyingBooking.pharmacistVerification.rejectionReason}</span>
                             {activeVerifyingBooking.pharmacistVerification.rejectionNote ? ` (${activeVerifyingBooking.pharmacistVerification.rejectionNote})` : ''}
                           </p>
@@ -1676,16 +1829,16 @@ export default function DataTable({
                     )}
 
                     {/* Location & Reviewer input */}
-                    <div className="grid grid-cols-2 gap-3 pt-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                       <div>
-                        <label className="block text-[10px] uppercase font-extrabold tracking-wide text-slate-400 mb-1">
+                        <label className="block text-xs uppercase font-extrabold tracking-wide text-slate-500 mb-1.5">
                           {language === 'TH' ? 'ห้องยาจ่ายยาจ่ายจริง *' : 'Pharmacy Location *'}
                         </label>
                         <select
                           required
                           value={verifyingLocation}
                           onChange={(e) => setVerifyingLocation(e.target.value)}
-                          className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg text-xs font-semibold focus:outline-hidden focus:border-blue-500 focus:bg-white"
+                          className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-lg text-sm font-semibold focus:outline-hidden focus:border-blue-500 focus:bg-white"
                         >
                           <option value="">-- Choose location --</option>
                           <option value="Phar IV">Phar IV</option>
@@ -1697,7 +1850,7 @@ export default function DataTable({
                       </div>
 
                       <div>
-                        <label className="block text-[10px] uppercase font-extrabold tracking-wide text-slate-400 mb-1">
+                        <label className="block text-xs uppercase font-extrabold tracking-wide text-slate-500 mb-1.5">
                           {language === 'TH' ? 'เภสัชกรผู้ตรวจสอบทบทวน *' : 'Pharmacist Reviewer *'}
                         </label>
                         <input
@@ -1706,7 +1859,7 @@ export default function DataTable({
                           value={verifyingPharmacistName}
                           onChange={(e) => setVerifyingPharmacistName(e.target.value)}
                           placeholder="e.g. Sarah Connor (PharmD)"
-                          className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg text-xs font-semibold focus:outline-hidden focus:border-blue-500 focus:bg-white"
+                          className="w-full bg-slate-50 border border-slate-200 p-2.5 rounded-lg text-sm font-semibold focus:outline-hidden focus:border-blue-500 focus:bg-white"
                         />
                       </div>
                     </div>
@@ -1714,15 +1867,15 @@ export default function DataTable({
                 )}
               </div>
 
-              {/* Action Buttons */}
-              <div className="flex gap-2 justify-end pt-4 border-t border-slate-100 flex-wrap">
+              {/* Action Buttons (Pinned at bottom) */}
+              <div className="shrink-0 flex gap-2 justify-end pt-3 md:pt-4 border-t border-slate-200 flex-wrap bg-white">
                 <button
                   type="button"
                   onClick={() => {
                     setActiveVerifyingBooking(null);
                     setIsRejectingMode(false);
                   }}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs md:text-sm font-bold cursor-pointer transition-colors"
                 >
                   {language === 'TH' ? 'ปิดหน้าต่าง' : 'Close'}
                 </button>
@@ -1732,7 +1885,7 @@ export default function DataTable({
                     <button
                       type="button"
                       onClick={() => setIsRejectingMode(false)}
-                      className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+                      className="px-4 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs md:text-sm font-bold cursor-pointer transition-colors"
                     >
                       {language === 'TH' ? 'ย้อนกลับ' : 'Back'}
                     </button>
@@ -1747,9 +1900,9 @@ export default function DataTable({
                           setIsRejectingMode(false);
                         }
                       }}
-                      className="px-4.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5 shadow-sm active:scale-95 duration-150"
+                      className="px-4.5 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs md:text-sm font-bold cursor-pointer transition-colors flex items-center gap-1.5 shadow-sm active:scale-95 duration-150"
                     >
-                      <XCircle className="w-3.5 h-3.5" />
+                      <XCircle className="w-4 h-4" />
                       <span>{language === 'TH' ? 'ยืนยัน Verify ไม่ผ่าน (แจ้งเตือนผู้จอง)' : 'Confirm Not Approved & Alert User'}</span>
                     </button>
                   </>
@@ -1758,9 +1911,9 @@ export default function DataTable({
                     <button
                       type="button"
                       onClick={() => setIsRejectingMode(true)}
-                      className="px-4 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5"
+                      className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl text-xs md:text-sm font-bold cursor-pointer transition-colors flex items-center gap-1.5"
                     >
-                      <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                      <XCircle className="w-4 h-4 text-rose-600" />
                       <span>{language === 'TH' ? 'Verify ไม่ผ่าน (Not Approved)' : 'Not Approved'}</span>
                     </button>
 
@@ -1773,9 +1926,9 @@ export default function DataTable({
                           setActiveVerifyingBooking(null);
                         }
                       }}
-                      className="px-4.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5 shadow-sm hover:shadow-md active:scale-95 duration-150"
+                      className="px-4.5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs md:text-sm font-bold cursor-pointer transition-colors flex items-center gap-1.5 shadow-sm hover:shadow-md active:scale-95 duration-150"
                     >
-                      <CheckCircle className="w-3.5 h-3.5" />
+                      <CheckCircle className="w-4 h-4" />
                       <span>
                         {activeVerifyingBooking.pharmacistVerification?.reverifyRequested
                           ? (language === 'TH' ? 'ยืนยัน Re-verify สำเร็จ' : 'Approve Re-verify')
@@ -1789,7 +1942,8 @@ export default function DataTable({
 
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 5. View Rejection Reason Modal (for User who booked) */}
       {viewingRejectionBooking && (
