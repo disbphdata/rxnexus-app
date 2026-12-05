@@ -101,6 +101,43 @@ export default function DataTable({
   const [clerkActionNote, setClerkActionNote] = useState('');
 
   const selectedImgZoomRef = useRef<HTMLDivElement | null>(null);
+  const [selectedImgNaturalSize, setSelectedImgNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [selectedViewportSize, setSelectedViewportSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [isPanningSelectedImg, setIsPanningSelectedImg] = useState(false);
+  const selectedPanStateRef = useRef<{
+    isDown: boolean;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({
+    isDown: false,
+    startX: 0,
+    startY: 0,
+    scrollLeft: 0,
+    scrollTop: 0
+  });
+
+  const updateSelectedZoom = (getNextZoom: (prev: number) => number) => {
+    setSelectedImageZoom((prev) => {
+      const next = Math.min(5, Math.max(0.5, Number(getNextZoom(prev).toFixed(2))));
+      if (next === prev) return prev;
+      const container = selectedImgZoomRef.current;
+      if (container && prev > 0) {
+        const ratio = next / prev;
+        const centerX = container.scrollLeft + container.clientWidth / 2;
+        const centerY = container.scrollTop + container.clientHeight / 2;
+        requestAnimationFrame(() => {
+          const el = selectedImgZoomRef.current;
+          if (!el) return;
+          el.scrollLeft = Math.max(0, centerX * ratio - el.clientWidth / 2);
+          el.scrollTop = Math.max(0, centerY * ratio - el.clientHeight / 2);
+        });
+      }
+      return next;
+    });
+  };
+
   const verifyImgZoomRef = useRef<HTMLDivElement | null>(null);
   const [verifyImgNaturalSize, setVerifyImgNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [verifyViewportSize, setVerifyViewportSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -171,6 +208,39 @@ export default function DataTable({
       el.removeEventListener('wheel', handleWheel);
     };
   }, [activeVerifyingBooking?.id]);
+
+  useEffect(() => {
+    setSelectedImageZoom(1);
+    setSelectedImgNaturalSize(null);
+    setIsPanningSelectedImg(false);
+
+    const el = selectedImgZoomRef.current;
+    if (!selectedImage || !el) return;
+
+    const updateSize = () => {
+      setSelectedViewportSize({ width: el.clientWidth, height: el.clientHeight });
+    };
+    updateSize();
+
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    resizeObserver?.observe(el);
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.deltaY < 0) {
+        updateSelectedZoom((prev) => prev + 0.2);
+      } else {
+        updateSelectedZoom((prev) => prev - 0.2);
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      resizeObserver?.disconnect();
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [selectedImage]);
 
   useEffect(() => {
     if (searchResetTabNonce > 0) {
@@ -1165,48 +1235,67 @@ export default function DataTable({
       )}
 
       {/* Embedded Prescription Preview Popup Modal with Zoom */}
-      {selectedImage && (
-        <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center z-50 p-4 transition-all animate-fade-in" onClick={() => { setSelectedImage(null); setSelectedImageZoom(1); }}>
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-2xl w-full flex flex-col overflow-hidden max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
-            <div className="p-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center text-xs">
-              <h3 className="font-bold text-xs text-slate-700">Enterprise Prescription Media Attachment</h3>
+      {selectedImage && (() => {
+        const availW = Math.max(240, selectedViewportSize.width - 48);
+        const availH = Math.max(240, selectedViewportSize.height - 48);
+        const selectedFittedImgSize =
+          selectedImgNaturalSize && selectedViewportSize.width > 0 && selectedViewportSize.height > 0
+            ? (() => {
+                const ratio = Math.min(availW / selectedImgNaturalSize.width, availH / selectedImgNaturalSize.height);
+                return {
+                  width: Math.max(1, Math.round(selectedImgNaturalSize.width * ratio)),
+                  height: Math.max(1, Math.round(selectedImgNaturalSize.height * ratio))
+                };
+              })()
+            : null;
+
+        return (
+        <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 transition-all animate-fade-in" onClick={() => { setSelectedImage(null); setSelectedImageZoom(1); }}>
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full h-[88vh] max-h-[92vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center text-xs shrink-0">
+              <h3 className="font-bold text-xs sm:text-sm text-slate-700">Enterprise Prescription Media Attachment</h3>
               
               <div className="flex items-center gap-2">
                 {/* Zoom controls */}
-                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 text-xs">
+                <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 text-xs shadow-3xs">
                   <button
                     type="button"
-                    onClick={() => setSelectedImageZoom((prev) => Math.max(0.5, prev - 0.25))}
+                    onClick={() => updateSelectedZoom((prev) => prev - 0.25)}
                     className="p-1 hover:bg-slate-100 rounded text-slate-600 transition-colors cursor-pointer"
                     title="Zoom Out (-)"
                   >
-                    <ZoomOut className="w-3.5 h-3.5" />
+                    <ZoomOut className="w-4 h-4" />
                   </button>
-                  <span className="font-mono font-bold text-blue-600 min-w-[40px] text-center text-[11px]">
+                  <span className="font-mono font-bold text-blue-600 min-w-[44px] text-center text-[11px]">
                     {Math.round(selectedImageZoom * 100)}%
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSelectedImageZoom((prev) => Math.min(4, prev + 0.25))}
+                    onClick={() => updateSelectedZoom((prev) => prev + 0.25)}
                     className="p-1 hover:bg-slate-100 rounded text-slate-600 transition-colors cursor-pointer"
                     title="Zoom In (+)"
                   >
-                    <ZoomIn className="w-3.5 h-3.5" />
+                    <ZoomIn className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedImageZoom(1)}
+                    onClick={() => {
+                      setSelectedImageZoom(1);
+                      if (selectedImgZoomRef.current) {
+                        selectedImgZoomRef.current.scrollTo({ top: 0, left: 0 });
+                      }
+                    }}
                     className="p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
                     title="Reset (100%)"
                   >
-                    <RotateCcw className="w-3 h-3" />
+                    <RotateCcw className="w-3.5 h-3.5" />
                   </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => { setSelectedImage(null); setSelectedImageZoom(1); }}
-                  className="text-slate-400 hover:text-slate-600 text-sm font-bold p-1 hover:bg-slate-100 rounded-lg cursor-pointer flex items-center gap-1"
+                  className="text-slate-400 hover:text-slate-600 text-sm font-bold p-1.5 hover:bg-slate-100 rounded-lg cursor-pointer flex items-center gap-1"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1214,41 +1303,82 @@ export default function DataTable({
             </div>
             
             <div 
-              ref={(el) => {
-                if (el && el !== selectedImgZoomRef.current) {
-                  selectedImgZoomRef.current = el;
-                  el.addEventListener(
-                    'wheel',
-                    (e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (e.deltaY < 0) {
-                        setSelectedImageZoom((prev) => Math.min(4, prev + 0.2));
-                      } else {
-                        setSelectedImageZoom((prev) => Math.max(0.5, prev - 0.2));
-                      }
-                    },
-                    { passive: false }
-                  );
-                }
+              ref={selectedImgZoomRef}
+              onMouseDown={(e) => {
+                const el = selectedImgZoomRef.current;
+                if (!el) return;
+                selectedPanStateRef.current = {
+                  isDown: true,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  scrollLeft: el.scrollLeft,
+                  scrollTop: el.scrollTop
+                };
+                setIsPanningSelectedImg(true);
               }}
-              className="p-6 overflow-auto flex items-center justify-center bg-slate-900 min-h-[350px] relative"
+              onMouseMove={(e) => {
+                const el = selectedImgZoomRef.current;
+                if (!el || !selectedPanStateRef.current.isDown) return;
+                e.preventDefault();
+                const dx = e.clientX - selectedPanStateRef.current.startX;
+                const dy = e.clientY - selectedPanStateRef.current.startY;
+                el.scrollLeft = selectedPanStateRef.current.scrollLeft - dx;
+                el.scrollTop = selectedPanStateRef.current.scrollTop - dy;
+              }}
+              onMouseUp={() => {
+                selectedPanStateRef.current.isDown = false;
+                setIsPanningSelectedImg(false);
+              }}
+              onMouseLeave={() => {
+                selectedPanStateRef.current.isDown = false;
+                setIsPanningSelectedImg(false);
+              }}
+              className={`flex-1 min-h-0 overflow-auto bg-slate-900 relative select-none ${
+                isPanningSelectedImg ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
             >
-              <img
-                src={selectedImage}
-                alt="System Prescription Scan Viewer"
-                className="max-h-[65vh] object-contain rounded-lg shadow-md border border-slate-800 transition-transform duration-150 ease-out cursor-grab active:cursor-grabbing"
-                style={{ transform: `scale(${selectedImageZoom})` }}
-                referrerPolicy="no-referrer"
-              />
+              <div className="min-w-full min-h-full w-max h-max flex items-center justify-center p-4 sm:p-6">
+                <img
+                  src={selectedImage}
+                  alt="System Prescription Scan Viewer"
+                  draggable={false}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth && img.naturalHeight) {
+                      setSelectedImgNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+                    }
+                  }}
+                  className={
+                    selectedFittedImgSize
+                      ? 'block object-contain rounded-lg shadow-md border border-slate-800 bg-white select-none'
+                      : 'max-h-full max-w-full w-auto h-auto object-contain rounded-lg shadow-md border border-slate-800 bg-white select-none'
+                  }
+                  style={
+                    selectedFittedImgSize
+                      ? {
+                          width: `${Math.round(selectedFittedImgSize.width * selectedImageZoom)}px`,
+                          height: `${Math.round(selectedFittedImgSize.height * selectedImageZoom)}px`,
+                          maxWidth: 'none',
+                          maxHeight: 'none'
+                        }
+                      : undefined
+                  }
+                  referrerPolicy="no-referrer"
+                />
+              </div>
             </div>
-            <div className="p-2.5 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-[10px] text-slate-500">
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex justify-between items-center text-[11px] text-slate-500 shrink-0 gap-2 flex-wrap">
               <span>Sourced digitally under RxNexus Patient Privacy framework</span>
-              <span className="font-mono text-slate-400">{language === 'TH' ? 'ใช้ลูกกลิ้งเมาส์หรือปุ่มเพื่อย่อ-ขยาย' : 'Use mouse wheel or buttons to zoom'}</span>
+              <span className="font-mono text-slate-500">
+                {language === 'TH'
+                  ? 'ลากภาพหรือใช้ Scrollbar เพื่อเลื่อนดูอิสระ • หมุนลูกกลิ้งเมาส์เพื่อซูม (50%–500%)'
+                  : 'Drag or scroll to pan freely • Mouse wheel to zoom (50%–500%)'}
+              </span>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 1. Hold Medication Modal Popup */}
       {holdingBooking && (

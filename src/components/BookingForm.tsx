@@ -177,6 +177,22 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   const t = i18n[language];
   const isNurse = currentUser?.role === 'Nurse';
   const zoomModalRef = useRef<HTMLDivElement | null>(null);
+  const [modalImgNaturalSize, setModalImgNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [modalViewportSize, setModalViewportSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [isPanningModalImg, setIsPanningModalImg] = useState(false);
+  const modalPanStateRef = useRef<{
+    isDown: boolean;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  }>({
+    isDown: false,
+    startX: 0,
+    startY: 0,
+    scrollLeft: 0,
+    scrollTop: 0
+  });
 
   // Load existing data if edit mode
   const isEdit = !!editId && editId !== 'NEW_BORROW_RETURN';
@@ -323,6 +339,59 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [isZoomModalOpen, setIsZoomModalOpen] = useState<boolean>(false);
   const [modalZoom, setModalZoom] = useState<number>(1);
+
+  const updateModalZoom = (getNextZoom: (prev: number) => number) => {
+    setModalZoom((prev) => {
+      const next = Math.min(5, Math.max(0.5, Number(getNextZoom(prev).toFixed(2))));
+      if (next === prev) return prev;
+      const container = zoomModalRef.current;
+      if (container && prev > 0) {
+        const ratio = next / prev;
+        const centerX = container.scrollLeft + container.clientWidth / 2;
+        const centerY = container.scrollTop + container.clientHeight / 2;
+        requestAnimationFrame(() => {
+          const el = zoomModalRef.current;
+          if (!el) return;
+          el.scrollLeft = Math.max(0, centerX * ratio - el.clientWidth / 2);
+          el.scrollTop = Math.max(0, centerY * ratio - el.clientHeight / 2);
+        });
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    setModalZoom(1);
+    setModalImgNaturalSize(null);
+    setIsPanningModalImg(false);
+
+    const el = zoomModalRef.current;
+    if (!isZoomModalOpen || !imageEncoded || !el) return;
+
+    const updateSize = () => {
+      setModalViewportSize({ width: el.clientWidth, height: el.clientHeight });
+    };
+    updateSize();
+
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    resizeObserver?.observe(el);
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.deltaY < 0) {
+        updateModalZoom((prev) => prev + 0.2);
+      } else {
+        updateModalZoom((prev) => prev - 0.2);
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      resizeObserver?.disconnect();
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [isZoomModalOpen, imageEncoded]);
 
   const [validationError, setValidationError] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
@@ -2026,14 +2095,28 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
     )}
 
       {/* Lightbox Zoom Modal for Prescription Scan */}
-      {isZoomModalOpen && imageEncoded && (
+      {isZoomModalOpen && imageEncoded && (() => {
+        const availW = Math.max(240, modalViewportSize.width - 48);
+        const availH = Math.max(240, modalViewportSize.height - 48);
+        const modalFittedImgSize =
+          modalImgNaturalSize && modalViewportSize.width > 0 && modalViewportSize.height > 0
+            ? (() => {
+                const ratio = Math.min(availW / modalImgNaturalSize.width, availH / modalImgNaturalSize.height);
+                return {
+                  width: Math.max(1, Math.round(modalImgNaturalSize.width * ratio)),
+                  height: Math.max(1, Math.round(modalImgNaturalSize.height * ratio))
+                };
+              })()
+            : null;
+
+        return (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-between p-4 transition-all animate-fade-in"
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-between p-3 sm:p-4 transition-all animate-fade-in"
           onClick={() => setIsZoomModalOpen(false)}
         >
           {/* Modal Header Controls */}
           <div
-            className="w-full max-w-4xl bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-xl z-20 text-white"
+            className="w-full max-w-6xl bg-slate-900/90 border border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-xl z-20 text-white shrink-0"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2">
@@ -2047,7 +2130,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
               <div className="flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-lg p-1 text-xs">
                 <button
                   type="button"
-                  onClick={() => setModalZoom((prev) => Math.max(0.5, prev - 0.25))}
+                  onClick={() => updateModalZoom((prev) => prev - 0.25)}
                   className="p-1.5 hover:bg-slate-700 rounded-md text-slate-200 transition-colors cursor-pointer"
                   title="Zoom Out (-)"
                 >
@@ -2058,7 +2141,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                 </span>
                 <button
                   type="button"
-                  onClick={() => setModalZoom((prev) => Math.min(4, prev + 0.25))}
+                  onClick={() => updateModalZoom((prev) => prev + 0.25)}
                   className="p-1.5 hover:bg-slate-700 rounded-md text-slate-200 transition-colors cursor-pointer"
                   title="Zoom In (+)"
                 >
@@ -2066,7 +2149,12 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                 </button>
                 <button
                   type="button"
-                  onClick={() => setModalZoom(1)}
+                  onClick={() => {
+                    setModalZoom(1);
+                    if (zoomModalRef.current) {
+                      zoomModalRef.current.scrollTo({ top: 0, left: 0 });
+                    }
+                  }}
                   className="p-1.5 hover:bg-slate-700 rounded-md text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
                   title="Reset (100%)"
                 >
@@ -2087,41 +2175,80 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
 
           {/* Scrollable / Zoomable Image Canvas */}
           <div
-            ref={(el) => {
-              if (el && el !== zoomModalRef.current) {
-                zoomModalRef.current = el;
-                el.addEventListener(
-                  'wheel',
-                  (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (e.deltaY < 0) {
-                      setModalZoom((prev) => Math.min(4, prev + 0.2));
-                    } else {
-                      setModalZoom((prev) => Math.max(0.5, prev - 0.2));
-                    }
-                  },
-                  { passive: false }
-                );
-              }
+            ref={zoomModalRef}
+            onMouseDown={(e) => {
+              const el = zoomModalRef.current;
+              if (!el) return;
+              modalPanStateRef.current = {
+                isDown: true,
+                startX: e.clientX,
+                startY: e.clientY,
+                scrollLeft: el.scrollLeft,
+                scrollTop: el.scrollTop
+              };
+              setIsPanningModalImg(true);
             }}
-            className="flex-1 w-full max-w-5xl my-4 overflow-auto flex items-center justify-center relative rounded-2xl bg-slate-900/50 border border-slate-800/80 p-4"
+            onMouseMove={(e) => {
+              const el = zoomModalRef.current;
+              if (!el || !modalPanStateRef.current.isDown) return;
+              e.preventDefault();
+              const dx = e.clientX - modalPanStateRef.current.startX;
+              const dy = e.clientY - modalPanStateRef.current.startY;
+              el.scrollLeft = modalPanStateRef.current.scrollLeft - dx;
+              el.scrollTop = modalPanStateRef.current.scrollTop - dy;
+            }}
+            onMouseUp={() => {
+              modalPanStateRef.current.isDown = false;
+              setIsPanningModalImg(false);
+            }}
+            onMouseLeave={() => {
+              modalPanStateRef.current.isDown = false;
+              setIsPanningModalImg(false);
+            }}
+            className={`flex-1 min-h-0 w-full max-w-6xl my-3 overflow-auto relative rounded-2xl bg-slate-900/65 border border-slate-800/80 select-none ${
+              isPanningModalImg ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
-            <img
-              src={imageEncoded}
-              alt="Prescription document full preview"
-              className="max-w-none transition-transform duration-150 ease-out cursor-grab active:cursor-grabbing rounded-lg shadow-2xl"
-              style={{ transform: `scale(${modalZoom})` }}
-              referrerPolicy="no-referrer"
-            />
+            <div className="min-w-full min-h-full w-max h-max flex items-center justify-center p-4 sm:p-6">
+              <img
+                src={imageEncoded}
+                alt="Prescription document full preview"
+                draggable={false}
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth && img.naturalHeight) {
+                    setModalImgNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+                  }
+                }}
+                className={
+                  modalFittedImgSize
+                    ? 'block object-contain rounded-lg shadow-2xl bg-white select-none'
+                    : 'max-h-full max-w-full w-auto h-auto object-contain rounded-lg shadow-2xl bg-white select-none'
+                }
+                style={
+                  modalFittedImgSize
+                    ? {
+                        width: `${Math.round(modalFittedImgSize.width * modalZoom)}px`,
+                        height: `${Math.round(modalFittedImgSize.height * modalZoom)}px`,
+                        maxWidth: 'none',
+                        maxHeight: 'none'
+                      }
+                    : undefined
+                }
+                referrerPolicy="no-referrer"
+              />
+            </div>
           </div>
 
-          <div className="text-[11px] text-slate-400 font-mono text-center">
-            {language === 'TH' ? 'หมุน Scroll Wheel หรือใช้ปุ่ม + / - เพื่อย่อขยายภาพ' : 'Use mouse scroll wheel or +/- buttons to zoom'}
+          <div className="text-[11px] text-slate-400 font-mono text-center shrink-0">
+            {language === 'TH'
+              ? 'ลากภาพหรือใช้ Scrollbar เพื่อเลื่อนดูอิสระ • หมุนลูกกลิ้งเมาส์หรือปุ่ม + / - เพื่อซูม (50%–500%)'
+              : 'Drag or scroll to pan freely • Use wheel or +/- buttons to zoom (50%–500%)'}
           </div>
         </div>
-      )}
+        );
+      })()}
   </>
 );
 }
