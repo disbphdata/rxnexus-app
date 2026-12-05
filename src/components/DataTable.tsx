@@ -1844,7 +1844,7 @@ export default function DataTable({
                   )}
                 </div>
 
-                {/* Medications Table (Bounded Scroll Container) */}
+                {/* Medications Table (Full list visible without inner vertical scroll) */}
                 <div className="space-y-1.5 min-w-0">
                   <span className="text-xs uppercase font-extrabold tracking-wide text-slate-500 flex items-center justify-between">
                     <span>{language === 'TH' ? 'รายการเวชภัณฑ์ยาที่สั่งสำรอง' : 'ORDERED MEDICINES'}</span>
@@ -1852,21 +1852,21 @@ export default function DataTable({
                       {activeVerifyingBooking.medications.length} {language === 'TH' ? 'รายการ' : 'items'}
                     </span>
                   </span>
-                  <div className="border border-slate-200/80 rounded-xl overflow-y-auto overflow-x-auto max-h-[210px] md:max-h-[270px] shadow-3xs bg-white custom-mini-scroll">
+                  <div className="border border-slate-200/80 rounded-xl overflow-x-auto shadow-3xs bg-white">
                     <table className="w-full text-left text-xs md:text-sm border-collapse bg-white">
-                      <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_rgba(226,232,240,1)]">
+                      <thead className="bg-slate-50 border-b border-slate-200">
                         <tr className="text-[11px] uppercase font-extrabold text-slate-500">
-                          <th className="p-3">Medication Name</th>
-                          <th className="p-3 text-center whitespace-nowrap">Qty</th>
-                          <th className="p-3 text-right whitespace-nowrap">Price</th>
+                          <th className="px-3 py-2.5">Medication Name</th>
+                          <th className="px-3 py-2.5 text-center whitespace-nowrap">Qty</th>
+                          <th className="px-3 py-2.5 text-right whitespace-nowrap">Price</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
                         {activeVerifyingBooking.medications.map((m, idx) => (
                           <tr key={idx} className="hover:bg-slate-50/60">
-                            <td className="p-3 font-bold text-slate-800 break-words leading-snug">{m.drugName}</td>
-                            <td className="p-3 text-center font-bold text-blue-600 whitespace-nowrap">{m.quantity}</td>
-                            <td className="p-3 text-right font-semibold whitespace-nowrap">฿{m.totalPrice.toLocaleString()}</td>
+                            <td className="px-3 py-2.5 font-bold text-slate-800 break-words leading-snug">{m.drugName}</td>
+                            <td className="px-3 py-2.5 text-center font-bold text-blue-600 whitespace-nowrap">{m.quantity}</td>
+                            <td className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">฿{m.totalPrice.toLocaleString()}</td>
                           </tr>
                         ))}
                       </tbody>
