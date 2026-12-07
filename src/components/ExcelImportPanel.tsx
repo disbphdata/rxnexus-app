@@ -197,11 +197,125 @@ function normalizeHeader(h: string): string {
     .replace(/[\s_\-./()]+/g, '');
 }
 
+const UNIT_TOKENS = new Set([
+  'mg', 'mcg', 'ug', 'g', 'kg', 'ml', 'l', 'iu', 'unit', 'units', 'meq', 'mmol', 'pct', 'percent'
+]);
+
+const DRUG_FORM_NOISE_WORDS = new Set([
+  'vial', 'vials', 'inj', 'injection', 'dose', 'doses', 'amp', 'ampoule', 'ampoules',
+  'by', 'case', 'bycase', 'prefilled', 'pre', 'filled', 'pen', 'syringe', 'syringes', 'pfs',
+  'sol', 'solution', 'conc', 'concentrate', 'inf', 'infusion', 'iv', 'sc', 'im',
+  'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules',
+  'bag', 'btl', 'bottle', 'box', 'pack', 'packs', 'kit', 'syr', 'cartridge', 'ea', 'pc', 'pcs',
+  'local', 'original', 's'
+]);
+
 function normalizeDrugStr(s: string): string {
   return String(s || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .toLowerCase()
-    .replace(/\s+/g, '')
+    .replace(/pre[\s\-–—]*filled[\s\-–—]*syringes?/g, 'pfs')
+    .replace(/\(?\s*(?:box|pack|packs)\s*\d+\s*(?:'?s|pcs?|ea|tabs?|caps?)?\s*\)?/gi, '')
+    .replace(/[\s\-–—()[\],.:;*…<>'"’`]+/g, '')
     .trim();
+}
+
+function tokenizeDrug(s: string): string[] {
+  return String(s || '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .toLowerCase()
+    .replace(/^[\s\-•*]+|^\d+[.)]\s+/, '')
+    .replace(/pre[\s\-–—]*filled[\s\-–—]*syringes?/g, ' pfs ')
+    .replace(/\(?\s*(?:box|pack|packs)\s*\d+\s*(?:'?s|pcs?|ea|tabs?|caps?)?\s*\)?/gi, ' ')
+    .replace(/(^|\s|[/\-–—(])(\.\d+)/g, '$10$2')
+    .replace(/(\d),(\d{3})/g, '$1$2')
+    .replace(/(\d)([a-z])/g, '$1 $2')
+    .replace(/([a-z])(\d)/g, '$1 $2')
+    .replace(/[/\-–—()[\],:;*+…<>'"’`]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^\.+|\.+$/g, ''))
+    .filter(Boolean);
+}
+
+const EXCEL_DRUG_SYNONYM_MAP: Array<{
+  excelName: string;
+  stockCode: string;
+  fallbackName: string;
+}> = [
+  {
+    excelName: 'Remsima (100 mg) [Local] (><)[BY..CASE]',
+    stockCode: '51111720000005',
+    fallbackName: 'REMSIMA 120 MG INJ PFS (INFLIXIMAB)[BY..CASE]'
+  },
+  {
+    excelName: 'TREMFYA INJ (100 MG/ML) PFS…(BY CASE)',
+    stockCode: '51012040103014',
+    fallbackName: 'Tremfya INJ (100 mg/mL) PFS(By Case)'
+  },
+  {
+    excelName: 'Synvisc ONE INJ (48 mg/ 6 mL) Syringe',
+    stockCode: '51142148000041',
+    fallbackName: 'Synvisc ONE INJ (48 mg/ 6 mL) Syringe....[By Case]'
+  },
+  {
+    excelName: "CIBINQO 200 MG TABLET...(BY CASE) (Box 28's)",
+    stockCode: '51004110108005',
+    fallbackName: 'Cibinqo 200 mg TABLET(By case)'
+  },
+  {
+    excelName: 'Xolair 150 Mg. Inj (Omalizumab) .... [By Case]',
+    stockCode: '51018030424034',
+    fallbackName: 'Xolair 150 mg/mL INJ PFS[By Case]'
+  },
+  {
+    excelName: 'STEQEYMA INJ (ustekinumab) (130 mg/26 mL)',
+    stockCode: '51201500150001',
+    fallbackName: 'SteQeyma 90 mg prefilled syringe (BY CASE)'
+  },
+  {
+    excelName: 'REMICADE (INFLIXIMAB) 100 MG INJ',
+    stockCode: '51111720000001',
+    fallbackName: 'Remicade (Infliximab) 100 Mg Inj [Original] ><'
+  },
+  {
+    excelName: 'Tremfya 200 mg/2 mL INJ PFS',
+    stockCode: '51202700150000',
+    fallbackName: 'Tremfya 200 mg/2 mL INJ PFS…(By Case)'
+  },
+  {
+    excelName: 'STEQEYMA 90 mg SC (ustekinumab)',
+    stockCode: '51201500150001',
+    fallbackName: 'SteQeyma 90 mg prefilled syringe (BY CASE)'
+  },
+  {
+    excelName: 'STELARA PRE-FILLED SYRINGE INJ (90 MG / 1 ML)() [BY CASE]',
+    stockCode: '51012040103010',
+    fallbackName: 'Stelara PFS(90 mg / 1 mL)() [By Case]'
+  }
+];
+
+function extractStrengthNumbers(tokens: string[]): string[] {
+  return tokens
+    .filter((t) => /^\d+(\.\d+)?$/.test(t))
+    .map((t) => String(parseFloat(t)));
+}
+
+function checkStrengthMatch(qNums: string[], dNums: string[]): 'exact' | 'prefix' | 'mismatch' {
+  if (qNums.length === 0 && dNums.length === 0) return 'exact';
+  if (qNums.length === 0 || dNums.length === 0) return 'mismatch';
+  if (qNums.join('|') === dNums.join('|')) return 'exact';
+  const minLen = Math.min(qNums.length, dNums.length);
+  if (minLen >= 1 && qNums[0] === dNums[0]) {
+    for (let i = 0; i < minLen; i++) {
+      if (qNums[i] !== dNums[i]) return 'mismatch';
+    }
+    return 'prefix';
+  }
+  return 'mismatch';
+}
+
+function getCoreDrugTokens(tokens: string[]): string[] {
+  return tokens.filter((t) => !DRUG_FORM_NOISE_WORDS.has(t));
 }
 
 function findColumnValue(row: Record<string, unknown>, aliases: string[]): unknown {
@@ -250,49 +364,447 @@ function normalizePriceType(raw: unknown): 'employee' | 'opd' | 'ipd' | 'it' {
   return 'opd';
 }
 
+function normalizePharmacyLocation(raw: unknown): string {
+  const s = String(raw ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  if (!s) return '';
+  const compact = s.toLowerCase().replace(/[\s_\-.]+/g, '');
+  if (compact === 'iv' || compact === 'phariv' || compact === 'ห้องยาiv') return 'Phar IV';
+  if (compact === 'a1' || compact === 'phara1' || compact === 'ห้องยาa1') return 'Phar A1';
+  if (compact === 'e3' || compact === 'phare3' || compact === 'ห้องยาe3') return 'Phar E3';
+  if (compact === 'e6' || compact === 'phare6' || compact === 'ห้องยาe6') return 'Phar E6';
+  if (compact === 'd' || compact === 'phard' || compact === 'ห้องยาd') return 'Phar D';
+  return s;
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function isFuzzyDrugTokenMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.length < 5 || b.length < 5) return false;
+  if (a.slice(0, 2) !== b.slice(0, 2)) return false;
+  const maxDist = Math.min(a.length, b.length) >= 8 ? 2 : 1;
+  return levenshteinDistance(a, b) <= maxDist;
+}
+
 function matchSingleDrug(
   nameQuery: string,
   stockCodeQuery: string,
   drugs: Drug[]
 ): Drug | undefined {
+  const activeDrugs = drugs.filter((d) => !d.deleteRequested);
+
   const codeClean = stockCodeQuery.trim().toLowerCase();
   if (codeClean) {
-    const byCode = drugs.find((d) => !d.deleteRequested && d.stockCode.trim().toLowerCase() === codeClean);
+    const byCode = activeDrugs.find((d) => d.stockCode.trim().toLowerCase() === codeClean);
     if (byCode) return byCode;
   }
 
-  const nameTrim = nameQuery.trim().toLowerCase();
+  const cleanedQuery = nameQuery.trim().replace(/^[\s\-•*]+|^\d+[.)]\s+/, '').trim();
+  const nameTrim = cleanedQuery.toLowerCase();
   if (!nameTrim) return undefined;
 
+  // 0. Explicit hospital Excel alias -> stockCode / target drug mapping
+  const norm = normalizeDrugStr(cleanedQuery);
+  const rawCompactQuery = cleanedQuery.toLowerCase().replace(/[\s…]+/g, '');
+  const aliasEntry = EXCEL_DRUG_SYNONYM_MAP.find(
+    (entry) =>
+      normalizeDrugStr(entry.excelName) === norm ||
+      entry.excelName.toLowerCase().replace(/[\s…]+/g, '') === rawCompactQuery
+  );
+  if (aliasEntry) {
+    const byAliasStock = activeDrugs.find(
+      (d) => d.stockCode.trim().toLowerCase() === aliasEntry.stockCode.toLowerCase()
+    );
+    if (byAliasStock) return byAliasStock;
+
+    const fallbackNorm = normalizeDrugStr(aliasEntry.fallbackName);
+    const byAliasName = activeDrugs.find((d) => normalizeDrugStr(d.name) === fallbackNorm);
+    if (byAliasName) return byAliasName;
+  }
+
   // 1. Exact lowercase name
-  const exact = drugs.find((d) => !d.deleteRequested && d.name.trim().toLowerCase() === nameTrim);
+  const exact = activeDrugs.find((d) => d.name.trim().toLowerCase() === nameTrim);
   if (exact) return exact;
 
-  // 2. Normalized space-collapsed name or stock code inside drug column
-  const norm = normalizeDrugStr(nameQuery);
-  const byNorm = drugs.find(
-    (d) =>
-      !d.deleteRequested &&
-      (normalizeDrugStr(d.name) === norm || normalizeDrugStr(d.stockCode) === norm)
+  // 2. Case & punctuation-collapsed match (e.g. "SCAPHO (150 MG/ML) PRE-FILLED PEN -- BY CASE --" === "Scapho (150 mg/mL) Pre-filled Pen By Case")
+  const byNorm = activeDrugs.find(
+    (d) => normalizeDrugStr(d.name) === norm || normalizeDrugStr(d.stockCode) === norm
   );
   if (byNorm) return byNorm;
 
-  // 3. StartsWith / unique contains match when query >= 4 chars
+  // 3. Tokenize and enforce equal strength numbers + same drug name
+  const qTokens = tokenizeDrug(cleanedQuery);
+  const qNums = extractStrengthNumbers(qTokens);
+  const qNumsKey = qNums.join('|');
+  const qCore = getCoreDrugTokens(qTokens);
+  const qCoreKey = qCore.join(' ');
+  const qAlphaTokens = qCore.filter((t) => !/^\d+(\.\d+)?$/.test(t));
+  const qNameTokens = qAlphaTokens.filter((t) => !UNIT_TOKENS.has(t) && t.length >= 2);
+  const qUnitTokens = qAlphaTokens.filter((t) => UNIT_TOKENS.has(t));
+
+  if (qCoreKey) {
+    const coreExactMatches = activeDrugs.filter((d) => {
+      const dTokens = tokenizeDrug(d.name);
+      const dNumsKey = extractStrengthNumbers(dTokens).join('|');
+      const dCoreKey = getCoreDrugTokens(dTokens).join(' ');
+      return dCoreKey === qCoreKey && dNumsKey === qNumsKey;
+    });
+    if (coreExactMatches.length === 1) return coreExactMatches[0];
+    if (coreExactMatches.length > 1) {
+      const qTokenSet = new Set(qTokens);
+      let best = coreExactMatches[0];
+      let bestScore = -1;
+      coreExactMatches.forEach((cand) => {
+        const dTokens = tokenizeDrug(cand.name);
+        const overlap = dTokens.filter((t) => qTokenSet.has(t)).length;
+        if (overlap > bestScore) {
+          bestScore = overlap;
+          best = cand;
+        }
+      });
+      return best;
+    }
+  }
+
+  // 4. Same drug name + compatible strength (exact strength or primary strength prefix like "Eylea 8 mg" -> "Eylea 8 mg/0.07 ml ...")
+  if (qNameTokens.length > 0 && qNameTokens[0].length >= 3) {
+    const qRoot = qNameTokens[0];
+    const scoredCandidates = activeDrugs
+      .map((d) => {
+        const dTokens = tokenizeDrug(d.name);
+        const dNums = extractStrengthNumbers(dTokens);
+        const strengthMatch = checkStrengthMatch(qNums, dNums);
+        if (strengthMatch === 'mismatch') return null;
+
+        const dCore = getCoreDrugTokens(dTokens);
+        const dAlpha = dCore.filter((t) => !/^\d+(\.\d+)?$/.test(t));
+        const dNameTokens = dAlpha.filter((t) => !UNIT_TOKENS.has(t) && t.length >= 2);
+        const dUnitTokens = dAlpha.filter((t) => UNIT_TOKENS.has(t));
+        if (dNameTokens.length === 0) return null;
+
+        // Ensure primary drug name matches (either root-to-root or primary name word present)
+        const dAlphaSet = new Set(dAlpha);
+        const qAlphaSet = new Set(qAlphaTokens);
+        const rootLinked =
+          dNameTokens[0] === qRoot ||
+          dAlphaSet.has(qRoot) ||
+          qAlphaSet.has(dNameTokens[0]);
+        if (!rootLinked) return null;
+
+        // If both sides specify primary units, first unit must not contradict (e.g. mcg vs mg)
+        if (qUnitTokens.length > 0 && dUnitTokens.length > 0 && qUnitTokens[0] !== dUnitTokens[0]) {
+          return null;
+        }
+
+        const allQueryNamePresent = qNameTokens.every((t) => dAlphaSet.has(t));
+        const allCandNamePresent = dNameTokens.every((t) => qAlphaSet.has(t));
+        if (!allQueryNamePresent && !allCandNamePresent) return null;
+
+        const qTokenSet = new Set(qTokens);
+        const overlapScore = dTokens.filter((t) => qTokenSet.has(t)).length;
+        return {
+          drug: d,
+          isExactStrength: strengthMatch === 'exact',
+          exactAlpha: allQueryNamePresent && allCandNamePresent,
+          rootExact: dNameTokens[0] === qRoot,
+          overlapScore
+        };
+      })
+      .filter(
+        (
+          x
+        ): x is {
+          drug: Drug;
+          isExactStrength: boolean;
+          exactAlpha: boolean;
+          rootExact: boolean;
+          overlapScore: number;
+        } => x !== null
+      )
+      .sort((a, b) => {
+        if (a.isExactStrength !== b.isExactStrength) return a.isExactStrength ? -1 : 1;
+        if (a.rootExact !== b.rootExact) return a.rootExact ? -1 : 1;
+        if (a.exactAlpha !== b.exactAlpha) return a.exactAlpha ? -1 : 1;
+        return b.overlapScore - a.overlapScore;
+      });
+
+    if (scoredCandidates.length === 1) {
+      return scoredCandidates[0].drug;
+    }
+    if (scoredCandidates.length > 1) {
+      const top = scoredCandidates[0];
+      const second = scoredCandidates[1];
+      if (
+        (top.isExactStrength && !second.isExactStrength) ||
+        (top.exactAlpha && !second.exactAlpha) ||
+        top.overlapScore > second.overlapScore
+      ) {
+        return top.drug;
+      }
+    }
+
+    // 4b. Minor spelling typo tolerance (e.g. "Dipherline 3.75 mg" -> "DIPHERELINE PR INJ 3.75 MG") with STRICT strength & unit check
+    const fuzzyCandidates = activeDrugs
+      .map((d) => {
+        const dTokens = tokenizeDrug(d.name);
+        const dNums = extractStrengthNumbers(dTokens);
+        const strengthMatch = checkStrengthMatch(qNums, dNums);
+        if (strengthMatch === 'mismatch') return null;
+
+        const dCore = getCoreDrugTokens(dTokens);
+        const dAlpha = dCore.filter((t) => !/^\d+(\.\d+)?$/.test(t));
+        const dNameTokens = dAlpha.filter((t) => !UNIT_TOKENS.has(t) && t.length >= 2);
+        const dUnitTokens = dAlpha.filter((t) => UNIT_TOKENS.has(t));
+        if (dNameTokens.length === 0) return null;
+
+        if (qUnitTokens.length > 0 && dUnitTokens.length > 0 && qUnitTokens[0] !== dUnitTokens[0]) {
+          return null;
+        }
+
+        const rootFuzzyMatched =
+          dNameTokens.some((dt) => isFuzzyDrugTokenMatch(qRoot, dt)) ||
+          qNameTokens.some((qt) => isFuzzyDrugTokenMatch(qt, dNameTokens[0]));
+        if (!rootFuzzyMatched) return null;
+
+        const allQueryFuzzyPresent = qNameTokens.every((qt) =>
+          dNameTokens.some((dt) => isFuzzyDrugTokenMatch(qt, dt))
+        );
+        const allCandFuzzyPresent = dNameTokens.every((dt) =>
+          qNameTokens.some((qt) => isFuzzyDrugTokenMatch(qt, dt))
+        );
+        if (!allQueryFuzzyPresent && !allCandFuzzyPresent) return null;
+
+        const totalEditDistance = qNameTokens.reduce((sum, qt) => {
+          const bestDist = Math.min(...dNameTokens.map((dt) => levenshteinDistance(qt, dt)));
+          return sum + bestDist;
+        }, 0);
+        const qTokenSet = new Set(qTokens);
+        const overlapScore = dTokens.filter((t) => qTokenSet.has(t)).length;
+
+        return {
+          drug: d,
+          isExactStrength: strengthMatch === 'exact',
+          totalEditDistance,
+          overlapScore
+        };
+      })
+      .filter(
+        (
+          x
+        ): x is {
+          drug: Drug;
+          isExactStrength: boolean;
+          totalEditDistance: number;
+          overlapScore: number;
+        } => x !== null
+      )
+      .sort((a, b) => {
+        if (a.isExactStrength !== b.isExactStrength) return a.isExactStrength ? -1 : 1;
+        if (a.totalEditDistance !== b.totalEditDistance) return a.totalEditDistance - b.totalEditDistance;
+        return b.overlapScore - a.overlapScore;
+      });
+
+    if (fuzzyCandidates.length === 1) {
+      return fuzzyCandidates[0].drug;
+    }
+    if (fuzzyCandidates.length > 1) {
+      const top = fuzzyCandidates[0];
+      const second = fuzzyCandidates[1];
+      if (
+        (top.isExactStrength && !second.isExactStrength) ||
+        top.totalEditDistance < second.totalEditDistance ||
+        top.overlapScore > second.overlapScore
+      ) {
+        return top.drug;
+      }
+    }
+  }
+
+  // 5. Fallback startsWith / unique contains ONLY when strength numbers match or prefix-match
   if (norm.length >= 4) {
-    const startsWithMatches = drugs.filter(
-      (d) => !d.deleteRequested && normalizeDrugStr(d.name).startsWith(norm)
-    );
+    const strengthMatched = activeDrugs.filter((d) => {
+      const dNums = extractStrengthNumbers(tokenizeDrug(d.name));
+      return checkStrengthMatch(qNums, dNums) !== 'mismatch';
+    });
+
+    const startsWithMatches = strengthMatched.filter((d) => normalizeDrugStr(d.name).startsWith(norm));
     if (startsWithMatches.length === 1) return startsWithMatches[0];
 
-    const containsMatches = drugs.filter(
-      (d) =>
-        !d.deleteRequested &&
-        (normalizeDrugStr(d.name).includes(norm) || norm.includes(normalizeDrugStr(d.name)))
+    const containsMatches = strengthMatched.filter(
+      (d) => normalizeDrugStr(d.name).includes(norm) || norm.includes(normalizeDrugStr(d.name))
     );
     if (containsMatches.length === 1) return containsMatches[0];
   }
 
   return undefined;
+}
+
+function resolveMedicationsFromRaw(
+  rawDrugText: string,
+  rawStockCode: string,
+  quantity: number,
+  priceType: 'employee' | 'opd' | 'ipd' | 'it',
+  drugs: Drug[]
+): {
+  matchedMedications: BookingMedication[];
+  missingDrugs: string[];
+  mode: 'General' | 'Oncology';
+  totalAmount: number;
+} {
+  const matchedMedications: BookingMedication[] = [];
+  const missingDrugs: string[] = [];
+
+  if (!rawDrugText && !rawStockCode) {
+    missingDrugs.push('(ไม่ระบุชื่อยา)');
+  } else {
+    const wholeMatch = matchSingleDrug(rawDrugText, rawStockCode, drugs);
+    if (wholeMatch) {
+      const unitPrice = Number(wholeMatch.prices?.[priceType] ?? wholeMatch.prices?.opd ?? 0);
+      matchedMedications.push({
+        drugId: wholeMatch.id,
+        drugName: wholeMatch.name,
+        stockCode: wholeMatch.stockCode,
+        quantity,
+        priceType,
+        unitPrice,
+        totalPrice: unitPrice * quantity
+      });
+    } else {
+      const tokens = rawDrugText
+        .split(/[\n;|]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      if (tokens.length === 0) {
+        missingDrugs.push(rawStockCode || '(ไม่ระบุชื่อยา)');
+      } else {
+        tokens.forEach((tok) => {
+          const qtySuffixMatch = tok.match(/^(.*?)\s*[xX*]\s*(\d+)$/);
+          const cleanName = qtySuffixMatch ? qtySuffixMatch[1].trim() : tok;
+          const itemQty = qtySuffixMatch ? Math.max(1, parseInt(qtySuffixMatch[2], 10)) : quantity;
+          const found = matchSingleDrug(cleanName, tokens.length === 1 ? rawStockCode : '', drugs);
+          if (found) {
+            const unitPrice = Number(found.prices?.[priceType] ?? found.prices?.opd ?? 0);
+            matchedMedications.push({
+              drugId: found.id,
+              drugName: found.name,
+              stockCode: found.stockCode,
+              quantity: itemQty,
+              priceType,
+              unitPrice,
+              totalPrice: unitPrice * itemQty
+            });
+          } else {
+            missingDrugs.push(cleanName);
+          }
+        });
+      }
+    }
+  }
+
+  const hasOncoDrug = matchedMedications.some((m) => {
+    const d = drugs.find((x) => x.id === m.drugId);
+    return d?.type === 'Oncology';
+  });
+  const mode: 'General' | 'Oncology' = hasOncoDrug ? 'Oncology' : 'General';
+  const totalAmount = matchedMedications.reduce((sum, m) => sum + m.totalPrice, 0);
+
+  return { matchedMedications, missingDrugs, mode, totalAmount };
+}
+
+function reevaluateParsedRows(
+  rows: ParsedExcelRow[],
+  drugs: Drug[],
+  bookings: Booking[]
+): ParsedExcelRow[] {
+  const seenInFileSignatures = new Map<string, number>();
+
+  return rows.map((row) => {
+    const resolvedMeds = resolveMedicationsFromRaw(
+      row.rawDrugText,
+      row.rawStockCode,
+      row.quantity,
+      row.priceType,
+      drugs
+    );
+
+    const existingByHn = row.hnDigits
+      ? bookings.find((b) => !b.cancelStatus?.approved && (b.hn || '').replace(/\D/g, '') === row.hnDigits) ||
+        bookings.find((b) => (b.hn || '').replace(/\D/g, '') === row.hnDigits)
+      : undefined;
+    const firebaseTrustedName = existingByHn?.patientName
+      ? normalizePatientNamePrefix(existingByHn.patientName)
+      : '';
+    const originalExcelName = row.excelOriginalPatientName || normalizePatientNamePrefix(row.patientName);
+    const patientName = firebaseTrustedName || originalExcelName;
+    const trustedFromFirebase = Boolean(firebaseTrustedName);
+    const hn = existingByHn?.hn || row.hn;
+
+    const drugSig =
+      resolvedMeds.matchedMedications.length > 0
+        ? resolvedMeds.matchedMedications
+            .map((m) => `${m.drugId}:${m.quantity}`)
+            .sort()
+            .join(',')
+        : normalizeDrugStr(row.rawDrugText);
+    const signature = `${row.hnDigits}__${row.dateOfUse}__${drugSig}__${row.normalizedStatus}`;
+
+    let inFileDuplicateOfRow: number | undefined = undefined;
+    if (seenInFileSignatures.has(signature)) {
+      inFileDuplicateOfRow = seenInFileSignatures.get(signature);
+    } else {
+      seenInFileSignatures.set(signature, row.rowNumber);
+    }
+
+    let matchedExistingBooking: Booking | undefined = undefined;
+    let duplicateReason: string | undefined = undefined;
+    if (inFileDuplicateOfRow === undefined && row.hnDigits) {
+      const sameDateCandidates = bookings.filter((b) => {
+        if (b.cancelStatus?.approved) return false;
+        const bHnDigits = (b.hn || '').replace(/\D/g, '');
+        return bHnDigits === row.hnDigits && b.dateOfUse === row.dateOfUse;
+      });
+      if (sameDateCandidates.length > 0) {
+        const overlappingMatch = sameDateCandidates.find((b) => {
+          const existingDrugIds = new Set((b.medications || []).map((m) => m.drugId));
+          return resolvedMeds.matchedMedications.some((m) => existingDrugIds.has(m.drugId));
+        });
+        const existingMatch = overlappingMatch || sameDateCandidates[0];
+        matchedExistingBooking = existingMatch;
+        duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลใน Firebase (${existingMatch.id}) — ยึดข้อมูลจาก Firebase (HN ${existingMatch.hn} วันที่ ${formatDateToDDMMYYYY(existingMatch.dateOfUse)})`;
+      }
+    }
+
+    return {
+      ...row,
+      hn,
+      patientName,
+      trustedFromFirebase,
+      excelOriginalPatientName:
+        trustedFromFirebase && originalExcelName && originalExcelName !== patientName
+          ? originalExcelName
+          : undefined,
+      matchedMedications: resolvedMeds.matchedMedications,
+      missingDrugs: resolvedMeds.missingDrugs,
+      mode: resolvedMeds.mode,
+      totalAmount: resolvedMeds.totalAmount,
+      inFileDuplicateOfRow,
+      matchedExistingBooking,
+      duplicateReason
+    };
+  });
 }
 
 function buildBookingPayloadFromParsed(row: ParsedExcelRow): Omit<Booking, 'id' | 'createdAt'> {
@@ -437,6 +949,30 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
 
   useEffect(() => {
     if (currentUser?.role !== 'Admin') return;
+    if (parsedRows.length === 0 || drugs.length === 0) return;
+
+    setParsedRows((prev) => {
+      if (prev.length === 0) return prev;
+      const next = reevaluateParsedRows(prev, drugs, bookings);
+      const changed = next.some((n, i) => {
+        const p = prev[i];
+        return (
+          n.hn !== p.hn ||
+          n.patientName !== p.patientName ||
+          Boolean(n.trustedFromFirebase) !== Boolean(p.trustedFromFirebase) ||
+          n.inFileDuplicateOfRow !== p.inFileDuplicateOfRow ||
+          n.matchedExistingBooking?.id !== p.matchedExistingBooking?.id ||
+          n.missingDrugs.join('|') !== p.missingDrugs.join('|') ||
+          n.matchedMedications.map((m) => `${m.drugId}:${m.quantity}`).join(',') !==
+            p.matchedMedications.map((m) => `${m.drugId}:${m.quantity}`).join(',')
+        );
+      });
+      return changed ? next : prev;
+    });
+  }, [currentUser?.role, drugs, bookings, parsedRows.length]);
+
+  useEffect(() => {
+    if (currentUser?.role !== 'Admin') return;
     try {
       if (parsedRows.length === 0) {
         sessionStorage.removeItem(EXCEL_DRAFT_STORAGE_KEY);
@@ -532,6 +1068,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         'Patient Name': 'นาย ทดสอบ ระบบ',
         'Date of Use': todayDDMMYYYY,
         Department: 'Fertility',
+        Note: 'นำเข้าจาก Excel',
         'Pharmacy Location': 'Phar IV',
         'Drug Name': drugs[0]?.name || 'Paclitaxel 100mg',
         Qty: 1,
@@ -540,7 +1077,6 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         Nurse: '',
         Pharmacist: '',
         Regimen: '',
-        Note: 'นำเข้าจาก Excel',
         Complete: 'On process'
       },
       {
@@ -548,6 +1084,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         'Patient Name': 'นาง ตัวอย่าง ครบถ้วน',
         'Date of Use': todayDDMMYYYY,
         Department: 'Oncology',
+        Note: '',
         'Pharmacy Location': 'Phar IV',
         'Drug Name': drugs[1]?.name || drugs[0]?.name || 'Docetaxel 80mg',
         Qty: 2,
@@ -556,7 +1093,6 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         Nurse: 'พว. สมศรี',
         Pharmacist: '',
         Regimen: '',
-        Note: '',
         Complete: 'Complete'
       }
     ];
@@ -648,12 +1184,24 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           findColumnValue(rawRow, ['bookingdate', 'วันที่จอง', 'วันที่บันทึก']),
           todayIso
         );
+        const isLegacyTemplate =
+          (normalizeHeader(headers[4] || '') === 'pharmacylocation' &&
+            normalizeHeader(headers[5] || '') === 'drugname') ||
+          (normalizeHeader(headers[4] || '') === 'pricetype' &&
+            normalizeHeader(headers[5] || '') === 'pharmacylocation');
+
         const department = String(
           findColumnValue(rawRow, ['department', 'dept', 'ward', 'แผนกที่สั่งใช้ยา', 'แผนก', 'วอร์ด']) || 'OPD'
         ).trim();
-        const pharmacyLocation = String(
-          findColumnValue(rawRow, ['pharmacylocation', 'location', 'ห้องยาที่จองใช้ยา', 'ห้องยาที่จ่ายยา', 'ห้องยา']) || ''
-        ).trim();
+
+        // Extract Pharmacy Location directly from Column F (index 5) first
+        const colFValue = !isLegacyTemplate ? rowArr[5] : undefined;
+        const rawPharmacyLoc =
+          colFValue !== undefined && colFValue !== null && String(colFValue).trim() !== ''
+            ? colFValue
+            : findColumnValue(rawRow, ['pharmacylocation', 'location', 'ห้องยาที่จองใช้ยา', 'ห้องยาที่จ่ายยา', 'ห้องยา']);
+        const pharmacyLocation = normalizePharmacyLocation(rawPharmacyLoc);
+
         const priceType = normalizePriceType(
           findColumnValue(rawRow, ['pricetype', 'patienttype', 'สิทธิ', 'ประเภทผู้ป่วย'])
         );
@@ -668,84 +1216,44 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           findColumnValue(rawRow, ['pharmacist', 'เภสัชกร', 'ผู้ทวนสอบ', 'ผู้ตรวจสอบ']) || ''
         ).trim();
         const regimen = String(findColumnValue(rawRow, ['regimen', 'สูตรยา']) || '').trim();
-        const note = String(findColumnValue(rawRow, ['note', 'remark', 'หมายเหตุ']) || '').trim();
+
+        // Extract Note (หมายเหตุ / บันทึกเพิ่มเติม) directly from Column E (index 4) first
+        const colEValue = !isLegacyTemplate ? rowArr[4] : undefined;
+        const rawNoteValue =
+          colEValue !== undefined && colEValue !== null && String(colEValue).trim() !== ''
+            ? colEValue
+            : findColumnValue(rawRow, ['note', 'remark', 'หมายเหตุ', 'บันทึกเพิ่มเติม']);
+        const note = String(rawNoteValue || '')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .trim();
         const rawComplete = String(
           findColumnValue(rawRow, ['complete', 'completestatus', 'status', 'สถานะ', 'state']) || 'On process'
         ).trim();
         const normalizedStatus = normalizeCompleteStatus(rawComplete);
 
-        const rawDrugText = String(
-          findColumnValue(rawRow, ['drugname', 'medicationname', 'medication', 'medicine', 'drug', 'รายการยา', 'ชื่อยา']) || ''
-        ).trim();
+        // Extract Medication Name directly from Column G (index 6) first
+        const colGValue = !isLegacyTemplate ? rowArr[6] : undefined;
+        const rawDrugValue =
+          colGValue !== undefined && colGValue !== null && String(colGValue).trim() !== ''
+            ? colGValue
+            : findColumnValue(rawRow, ['drugname', 'medicationname', 'medication', 'medicine', 'drug', 'รายการยา', 'ชื่อยา']);
+        const rawDrugText = String(rawDrugValue || '')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .trim();
         const rawStockCode = String(
           findColumnValue(rawRow, ['stockcode', 'drugcode', 'รหัสยา']) || ''
         ).trim();
         const qtyRaw = Number(findColumnValue(rawRow, ['qty', 'quantity', 'amount', 'จำนวน']));
         const quantity = !isNaN(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
 
-        const matchedMedications: BookingMedication[] = [];
-        const missingDrugs: string[] = [];
-
-        if (!rawDrugText && !rawStockCode) {
-          missingDrugs.push('(ไม่ระบุชื่อยา)');
-          missingDrugSet.add('(ไม่ระบุชื่อยา)');
-        } else {
-          // Try matching whole drug string first
-          const wholeMatch = matchSingleDrug(rawDrugText, rawStockCode, drugs);
-          if (wholeMatch) {
-            const unitPrice = Number(wholeMatch.prices?.[priceType] ?? wholeMatch.prices?.opd ?? 0);
-            matchedMedications.push({
-              drugId: wholeMatch.id,
-              drugName: wholeMatch.name,
-              stockCode: wholeMatch.stockCode,
-              quantity,
-              priceType,
-              unitPrice,
-              totalPrice: unitPrice * quantity
-            });
-          } else {
-            // Try splitting multi-drug cell by newline, semicolon, or pipe
-            const tokens = rawDrugText
-              .split(/[\n;|]+/)
-              .map((t) => t.trim())
-              .filter(Boolean);
-            if (tokens.length === 0) {
-              const label = rawStockCode || '(ไม่ระบุชื่อยา)';
-              missingDrugs.push(label);
-              missingDrugSet.add(label);
-            } else {
-              tokens.forEach((tok) => {
-                // Support optional trailing x2 or *2
-                const qtySuffixMatch = tok.match(/^(.*?)\s*[xX*]\s*(\d+)$/);
-                const cleanName = qtySuffixMatch ? qtySuffixMatch[1].trim() : tok;
-                const itemQty = qtySuffixMatch ? Math.max(1, parseInt(qtySuffixMatch[2], 10)) : quantity;
-                const found = matchSingleDrug(cleanName, tokens.length === 1 ? rawStockCode : '', drugs);
-                if (found) {
-                  const unitPrice = Number(found.prices?.[priceType] ?? found.prices?.opd ?? 0);
-                  matchedMedications.push({
-                    drugId: found.id,
-                    drugName: found.name,
-                    stockCode: found.stockCode,
-                    quantity: itemQty,
-                    priceType,
-                    unitPrice,
-                    totalPrice: unitPrice * itemQty
-                  });
-                } else {
-                  missingDrugs.push(cleanName);
-                  missingDrugSet.add(cleanName);
-                }
-              });
-            }
-          }
-        }
-
-        const hasOncoDrug = matchedMedications.some((m) => {
-          const d = drugs.find((x) => x.id === m.drugId);
-          return d?.type === 'Oncology';
-        });
-        const mode: 'General' | 'Oncology' = hasOncoDrug ? 'Oncology' : 'General';
-        const totalAmount = matchedMedications.reduce((sum, m) => sum + m.totalPrice, 0);
+        const { matchedMedications, missingDrugs, mode, totalAmount } = resolveMedicationsFromRaw(
+          rawDrugText,
+          rawStockCode,
+          quantity,
+          priceType,
+          drugs
+        );
+        missingDrugs.forEach((m) => missingDrugSet.add(m));
 
         const drugSig =
           matchedMedications.length > 0
@@ -860,6 +1368,19 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
     spawnAlert(
       `ลบข้อมูลที่ซ้ำกันในไฟล์ออกแล้ว ${removedCount} แถว (คงเหลือข้อมูลไม่ซ้ำไว้ครบถ้วน)`,
       'success'
+    );
+  };
+
+  const handleDeleteParsedRow = (row: ParsedExcelRow) => {
+    setParsedRows((prev) => {
+      const remaining = prev.filter((item) => item.rowKey !== row.rowKey);
+      return drugs.length > 0 ? reevaluateParsedRows(remaining, drugs, bookings) : remaining;
+    });
+    spawnAlert(
+      language === 'TH'
+        ? `ลบแถว #${row.rowNumber} (${row.hn || row.patientName || '-'}) ออกจากรายการตรวจสอบแล้ว`
+        : `Removed row #${row.rowNumber} from preview.`,
+      'info'
     );
   };
 
@@ -1133,7 +1654,20 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                         : 'hover:bg-slate-50/70'
                     }
                   >
-                    <td className="p-2.5 font-mono text-[11px] text-slate-500">#{r.rowNumber}</td>
+                    <td className="p-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteParsedRow(r)}
+                          title={language === 'TH' ? `ลบแถว #${r.rowNumber}` : `Remove row #${r.rowNumber}`}
+                          aria-label={language === 'TH' ? `ลบแถว #${r.rowNumber}` : `Remove row #${r.rowNumber}`}
+                          className="p-1 rounded-md text-rose-500 hover:text-rose-700 hover:bg-rose-100 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <span>#{r.rowNumber}</span>
+                      </div>
+                    </td>
                     <td className="p-2.5 font-mono font-bold text-blue-700 whitespace-nowrap">{r.hn || '-'}</td>
                     <td className="p-2.5">
                       <span className="font-bold text-slate-800 block">{normalizePatientNamePrefix(r.patientName) || '-'}</span>
@@ -1143,6 +1677,11 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                         </span>
                       )}
                       <span className="text-[10px] text-slate-500 block">{r.department} {r.pharmacyLocation ? `• ${r.pharmacyLocation}` : ''}</span>
+                      {r.note && (
+                        <span className="text-[10px] text-amber-700 block truncate max-w-[220px]" title={r.note}>
+                          หมายเหตุ: {r.note}
+                        </span>
+                      )}
                     </td>
                     <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatDateToDDMMYYYY(r.dateOfUse)}</td>
                     <td className="p-2.5 max-w-[240px]">
