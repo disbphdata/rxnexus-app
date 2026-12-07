@@ -224,3 +224,17 @@ export interface DuplicateBookingCase {
   incomingCompleteStatus: string;
 }
 
+export function normalizePatientNamePrefix(name: string): string {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/^เด็กหญิง/, 'ด.ญ.')
+    .replace(/^ดญ\.?/, 'ด.ญ.')
+    .replace(/^ด\.ญ(?=\s|$)/, 'ด.ญ.');
+}
+
+export function normalizePatientNameForMatch(name: string): string {
+  return normalizePatientNamePrefix(name)
+    .toLowerCase()
+    .replace(/\s+/g, '');
+}

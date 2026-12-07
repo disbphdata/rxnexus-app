@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { BookingMedication, Drug, BorrowedMedicationInfo } from '../types';
+import { BookingMedication, Drug, BorrowedMedicationInfo, normalizePatientNamePrefix, formatDateToDMY } from '../types';
 import { Plus, Trash, Image as ImageIcon, CheckCircle, Search, HelpCircle, X, Printer, Check, Copy, ChevronDown, ZoomIn, ZoomOut, RotateCcw, Maximize2, Eye, AlertTriangle, ArrowRight } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
 import { compressImage } from '../utils/imageCompressor';
@@ -629,6 +629,26 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   const selectedDrugObj = allActiveDrugs.find((d) => d.id === activeDrugId);
   const selectedBorrowDrug = allActiveDrugs.find((d) => d.id === borrowDrugId) || selectedMeds.find((m) => m.drugId === borrowDrugId);
 
+  const matchedFirebaseHnBooking = useMemo(() => {
+    const digits = hn.replace(/\D/g, '');
+    if (digits.length !== 10) return null;
+    return (
+      bookings.find((b) => b.id !== editId && !b.cancelStatus?.approved && (b.hn || '').replace(/\D/g, '') === digits) ||
+      bookings.find((b) => b.id !== editId && (b.hn || '').replace(/\D/g, '') === digits) ||
+      null
+    );
+  }, [hn, bookings, editId]);
+
+  const matchedFirebaseSameDateBooking = useMemo(() => {
+    const digits = hn.replace(/\D/g, '');
+    if (digits.length !== 10 || !dateOfUse || isEdit) return null;
+    return (
+      bookings.find(
+        (b) => !b.cancelStatus?.approved && (b.hn || '').replace(/\D/g, '') === digits && b.dateOfUse === dateOfUse
+      ) || null
+    );
+  }, [hn, dateOfUse, bookings, isEdit]);
+
   // HN automatic formatted text watcher: 02-xx-xxxxxx
   const handleHNChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     let raw = e.target.value.replace(/\D/g, ''); // strip out non-digits
@@ -656,6 +676,16 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
       formatted += '-' + raw.substring(4, 10);
     }
     setHn(formatted);
+
+    // If this 10-digit HN exists in Firebase and patientName is blank, trust Firebase's patientName
+    if (raw.length === 10 && !isEdit) {
+      const existingByHn =
+        bookings.find((b) => !b.cancelStatus?.approved && (b.hn || '').replace(/\D/g, '') === raw) ||
+        bookings.find((b) => (b.hn || '').replace(/\D/g, '') === raw);
+      if (existingByHn?.patientName && !patientName.trim()) {
+        setPatientName(normalizePatientNamePrefix(existingByHn.patientName));
+      }
+    }
   };
 
   // Image Upload and Encode pipeline with automatic Firestore-safe compression
@@ -843,7 +873,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
 
     const payload: any = {
       hn,
-      patientName: patientName.trim(),
+      patientName: normalizePatientNamePrefix(patientName),
       bookingDate,
       dateOfUse,
       department: department.trim(),
@@ -1138,9 +1168,26 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
             required
             value={patientName}
             onChange={(e) => setPatientName(e.target.value)}
+            onBlur={() => setPatientName((prev) => normalizePatientNamePrefix(prev))}
             placeholder={t.patientNamePlaceholder}
             className="w-full bg-slate-50 border border-slate-200 px-2.5 py-2 md:px-3 md:py-2.5 rounded-lg text-xs md:text-sm focus:outline-hidden focus:border-blue-500 focus:bg-white"
           />
+          {matchedFirebaseHnBooking && (
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-blue-700 font-semibold">
+              <span>
+                ✓ พบ HN ใน Firebase: {normalizePatientNamePrefix(matchedFirebaseHnBooking.patientName)}
+              </span>
+              {normalizePatientNamePrefix(patientName) !== normalizePatientNamePrefix(matchedFirebaseHnBooking.patientName) && (
+                <button
+                  type="button"
+                  onClick={() => setPatientName(normalizePatientNamePrefix(matchedFirebaseHnBooking.patientName))}
+                  className="underline font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                >
+                  ยึดชื่อจาก Firebase
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div>
@@ -1153,6 +1200,11 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
             onChange={(e) => setDateOfUse(e.target.value)}
             className="w-full bg-slate-50 border border-slate-200 px-2.5 py-2 md:px-3 md:py-2.5 rounded-lg text-xs md:text-sm focus:outline-hidden focus:border-blue-500 focus:bg-white"
           />
+          {matchedFirebaseSameDateBooking && (
+            <p className="mt-1 text-[10px] font-bold text-amber-700">
+              ⚠️ พบข้อมูลใน Firebase วันใช้ยาเดียวกัน ({matchedFirebaseSameDateBooking.id} • {formatDateToDMY(matchedFirebaseSameDateBooking.dateOfUse)}) — แนะนำให้ยึดข้อมูลจาก Firebase
+            </p>
+          )}
         </div>
 
         <div className="relative">

@@ -1,7 +1,14 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppContext';
-import { Booking, BookingMedication, Drug, DuplicateBookingCase, formatDateToDMY } from '../types';
+import {
+  Booking,
+  BookingMedication,
+  Drug,
+  DuplicateBookingCase,
+  formatDateToDMY,
+  normalizePatientNamePrefix
+} from '../types';
 import {
   FileSpreadsheet,
   Upload,
@@ -42,6 +49,8 @@ interface ParsedExcelRow {
   mode: 'General' | 'Oncology';
   totalAmount: number;
   missingDrugs: string[];
+  trustedFromFirebase?: boolean;
+  excelOriginalPatientName?: string;
   inFileDuplicateOfRow?: number;
   matchedExistingBooking?: Booking;
   duplicateReason?: string;
@@ -529,14 +538,27 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
       rawJson.forEach((rawRow, idx) => {
         const rowNumber = idx + 2; // Excel row number (header = row 1)
         const rawHn = findColumnValue(rawRow, ['hn', 'hospitalnumber', 'เลขhn', 'รหัสผู้ป่วย', 'รหัสคนไข้']);
-        const rawPatientName = String(
+        const rawPatientNameInput = String(
           findColumnValue(rawRow, ['patientname', 'name', 'ชื่อผู้ป่วย', 'ชื่อคนไข้', 'ชื่อนามสกุล', 'ชื่อสกุล', 'ชื่อ']) || ''
         ).trim();
+        const normalizedExcelPatientName = normalizePatientNamePrefix(rawPatientNameInput);
 
         const { formatted: hnFormatted, digits: hnDigits } = formatHNAutoDash(rawHn);
 
         // Skip completely blank trailing rows
-        if (!hnDigits && !rawPatientName) return;
+        if (!hnDigits && !normalizedExcelPatientName) return;
+
+        // If this HN already exists in Firebase, trust patient profile from Firebase
+        const existingByHn = hnDigits
+          ? bookings.find((b) => !b.cancelStatus?.approved && (b.hn || '').replace(/\D/g, '') === hnDigits) ||
+            bookings.find((b) => (b.hn || '').replace(/\D/g, '') === hnDigits)
+          : undefined;
+        const firebaseTrustedName = existingByHn?.patientName
+          ? normalizePatientNamePrefix(existingByHn.patientName)
+          : '';
+        const rawPatientName = firebaseTrustedName || normalizedExcelPatientName;
+        const trustedFromFirebase = Boolean(firebaseTrustedName);
+        const resolvedHn = existingByHn?.hn || hnFormatted;
 
         const dateOfUse = parseExcelDate(
           findColumnValue(rawRow, ['dateofuse', 'usedate', 'วันที่ใช้ยา', 'วันที่สั่งใช้ยา', 'วันใช้ยา', 'วันที่นัด', 'date']),
@@ -659,24 +681,23 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           seenInFileSignatures.set(signature, rowNumber);
         }
 
-        // Check existing database records (NEVER mutate existing records!)
+        // Check existing database records (NEVER mutate existing records! Same HN + same dateOfUse => trust Firebase)
         let matchedExistingBooking: Booking | undefined = undefined;
         let duplicateReason: string | undefined = undefined;
         if (inFileDuplicateOfRow === undefined && hnDigits) {
-          const existingMatch = bookings.find((b) => {
+          const sameDateCandidates = bookings.filter((b) => {
             if (b.cancelStatus?.approved) return false;
             const bHnDigits = (b.hn || '').replace(/\D/g, '');
-            if (bHnDigits !== hnDigits || b.dateOfUse !== dateOfUse) return false;
-            // Same HN + same dateOfUse -> check if overlapping drug or same patient
-            const existingDrugIds = new Set((b.medications || []).map((m) => m.drugId));
-            const hasDrugOverlap =
-              matchedMedications.length === 0 ||
-              matchedMedications.some((m) => existingDrugIds.has(m.drugId));
-            return hasDrugOverlap;
+            return bHnDigits === hnDigits && b.dateOfUse === dateOfUse;
           });
-          if (existingMatch) {
+          if (sameDateCandidates.length > 0) {
+            const overlappingMatch = sameDateCandidates.find((b) => {
+              const existingDrugIds = new Set((b.medications || []).map((m) => m.drugId));
+              return matchedMedications.some((m) => existingDrugIds.has(m.drugId));
+            });
+            const existingMatch = overlappingMatch || sameDateCandidates[0];
             matchedExistingBooking = existingMatch;
-            duplicateReason = `ซ้ำกับรายการเดิมในระบบ (${existingMatch.id}) — HN ${existingMatch.hn} วันที่ใช้ยา ${formatDateToDMY(existingMatch.dateOfUse)}`;
+            duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลใน Firebase (${existingMatch.id}) — ยึดข้อมูลจาก Firebase (HN ${existingMatch.hn} วันที่ ${formatDateToDMY(existingMatch.dateOfUse)})`;
             dbDupCount++;
           }
         }
@@ -684,9 +705,14 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         nextRows.push({
           rowKey: `excel-row-${idx}-${Date.now()}`,
           rowNumber,
-          hn: hnFormatted,
+          hn: resolvedHn,
           hnDigits,
           patientName: rawPatientName,
+          trustedFromFirebase,
+          excelOriginalPatientName:
+            trustedFromFirebase && normalizedExcelPatientName && normalizedExcelPatientName !== rawPatientName
+              ? normalizedExcelPatientName
+              : undefined,
           dateOfUse,
           bookingDate,
           department,
@@ -1030,8 +1056,13 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                     <td className="p-2.5 font-mono text-[11px] text-slate-500">#{r.rowNumber}</td>
                     <td className="p-2.5 font-mono font-bold text-blue-700 whitespace-nowrap">{r.hn || '-'}</td>
                     <td className="p-2.5">
-                      <span className="font-bold text-slate-800 block">{r.patientName || '-'}</span>
-                      <span className="text-[10px] text-slate-500">{r.department} {r.pharmacyLocation ? `• ${r.pharmacyLocation}` : ''}</span>
+                      <span className="font-bold text-slate-800 block">{normalizePatientNamePrefix(r.patientName) || '-'}</span>
+                      {r.trustedFromFirebase && (
+                        <span className="inline-block text-[9.5px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded mt-0.5">
+                          ✓ ยึดชื่อจาก Firebase{r.excelOriginalPatientName ? ` (Excel: ${r.excelOriginalPatientName})` : ''}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-slate-500 block">{r.department} {r.pharmacyLocation ? `• ${r.pharmacyLocation}` : ''}</span>
                     </td>
                     <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatDateToDMY(r.dateOfUse)}</td>
                     <td className="p-2.5 max-w-[240px]">
@@ -1074,7 +1105,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                       ) : r.inFileDuplicateOfRow !== undefined ? (
                         <span className="text-amber-700">ซ้ำกับแถว #{r.inFileDuplicateOfRow} ในไฟล์</span>
                       ) : r.matchedExistingBooking ? (
-                        <span className="text-orange-700">ซ้ำกับ {r.matchedExistingBooking.id} (รอ Admin Review)</span>
+                        <span className="text-orange-700">ยึดข้อมูลจาก Firebase ({r.matchedExistingBooking.id})</span>
                       ) : (
                         <span className="text-emerald-700">✓ พร้อมนำเข้า</span>
                       )}

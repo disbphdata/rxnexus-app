@@ -13,7 +13,7 @@ import PriceEstimation from './components/PriceEstimation';
 import RoleInstructionTab from './components/RoleInstructionTab';
 import LoadingSpinner from './components/LoadingSpinner';
 import BHPLogo from './components/BHPLogo';
-import { Booking, UserRole } from './types';
+import { Booking, UserRole, normalizePatientNamePrefix, normalizePatientNameForMatch } from './types';
 import {
   Activity,
   Calendar,
@@ -1216,6 +1216,7 @@ const HeaderGlobalSearch = React.memo(function HeaderGlobalSearch({
           hnLower,
           hnDigits: hnLower.replace(/-/g, ''),
           nameLower: (b.patientName || '').toLowerCase(),
+          nameMatchNorm: normalizePatientNameForMatch(b.patientName || ''),
           dateOfUse: b.dateOfUse || ''
         };
       })
@@ -1228,6 +1229,7 @@ const HeaderGlobalSearch = React.memo(function HeaderGlobalSearch({
     const q = deferredTerm.trim();
     if (!q) return [];
     const qLower = q.toLowerCase();
+    const qMatchNorm = normalizePatientNameForMatch(q);
     const qDigits = qLower.replace(/-/g, '');
     const prefixMatches: Booking[] = [];
     const otherMatches: Booking[] = [];
@@ -1237,7 +1239,9 @@ const HeaderGlobalSearch = React.memo(function HeaderGlobalSearch({
       const matchesHn =
         entry.hnLower.includes(qLower) ||
         (qDigits.length > 0 && entry.hnDigits.includes(qDigits));
-      const matchesName = entry.nameLower.includes(qLower);
+      const matchesName =
+        entry.nameLower.includes(qLower) ||
+        (qMatchNorm.length > 0 && entry.nameMatchNorm.includes(qMatchNorm));
 
       if (matchesHn || matchesName) {
         if (qDigits.length > 0 && entry.hnDigits.startsWith(qDigits)) {
@@ -1379,7 +1383,7 @@ const HeaderGlobalSearch = React.memo(function HeaderGlobalSearch({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-xs font-extrabold text-slate-900 truncate max-w-[175px]">
-                          {b.patientName}
+                          {normalizePatientNamePrefix(b.patientName)}
                         </span>
                         <span className="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200/70 px-1.5 py-0.2 rounded font-sarabun tabular-nums whitespace-nowrap">
                           HN: {b.hn}

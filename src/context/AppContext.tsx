@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef } from 'react';
-import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY } from '../types';
+import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
 import { collection, doc, setDoc, getDocs, onSnapshot, query, orderBy, deleteDoc, updateDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
@@ -734,7 +734,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         id: bookingId,
         bookingDate: b.bookingDate || today,
         hn: b.hn || '',
-        patientName: b.patientName || '',
+        patientName: normalizePatientNamePrefix(b.patientName || ''),
         dateOfUse: b.dateOfUse || today,
         department: b.department || 'General Outpatient',
         pharmacyLocation: b.pharmacyLocation || '',
@@ -873,7 +873,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           id: bookingId,
           bookingDate: String(item.bookingDate || today).slice(0, 32),
           hn: String(item.hn || '').slice(0, 32),
-          patientName: String(item.patientName || '').slice(0, 256),
+          patientName: normalizePatientNamePrefix(String(item.patientName || '')).slice(0, 256),
           dateOfUse: String(item.dateOfUse || today).slice(0, 32),
           department: item.department || 'General Outpatient',
           pharmacyLocation: item.pharmacyLocation || '',
@@ -983,7 +983,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const existing = bookings.find((x) => x.id === id);
       const updateData: any = {};
       if (b.hn) updateData.hn = b.hn;
-      if (b.patientName) updateData.patientName = b.patientName;
+      if (b.patientName) updateData.patientName = normalizePatientNamePrefix(b.patientName);
       if (b.bookingDate) updateData.bookingDate = b.bookingDate;
       if (b.dateOfUse) updateData.dateOfUse = b.dateOfUse;
       if (b.department) updateData.department = b.department;

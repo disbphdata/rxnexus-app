@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { Booking, formatDateToDMY } from '../types';
+import { Booking, formatDateToDMY, normalizePatientNamePrefix } from '../types';
 import { ChevronLeft, ChevronRight, HelpCircle, Check, Clock, Loader, Calendar as CalIcon, Pill, Activity, Layers, Syringe } from 'lucide-react';
 
 interface QueueCalendarProps {
@@ -351,10 +351,10 @@ export default function QueueCalendar({ onNavigateToDashboardAction }: QueueCale
                         className={`p-0.5 md:p-1 rounded md:border text-[8px] md:text-[10px] font-semibold truncate cursor-pointer transition-all hover:scale-[1.02] flex items-center md:justify-between ${bgClass}`}
                         title={
                           currentUser?.role === 'Pharmacist'
-                            ? `${b.patientName} (${b.hn}) — ${language === 'TH' ? 'คลิกเพื่อเด้งไป Verify Rx ที่ Dashboard' : 'Click to Verify Rx in Dashboard'}`
+                            ? `${normalizePatientNamePrefix(b.patientName)} (${b.hn}) — ${language === 'TH' ? 'คลิกเพื่อเด้งไป Verify Rx ที่ Dashboard' : 'Click to Verify Rx in Dashboard'}`
                             : currentUser?.role === 'Pharmacy Stock Clerk'
-                            ? `${b.patientName} (${b.hn}) — ${language === 'TH' ? 'คลิกเพื่อเด้งไปยืนยันสั่งซื้อ/รับของที่ Dashboard' : 'Click to Confirm Order/Arrival in Dashboard'}`
-                            : b.patientName
+                            ? `${normalizePatientNamePrefix(b.patientName)} (${b.hn}) — ${language === 'TH' ? 'คลิกเพื่อเด้งไปยืนยันสั่งซื้อ/รับของที่ Dashboard' : 'Click to Confirm Order/Arrival in Dashboard'}`
+                            : normalizePatientNamePrefix(b.patientName)
                         }
                       >
                         <span className="truncate flex-1">
@@ -369,7 +369,7 @@ export default function QueueCalendar({ onNavigateToDashboardAction }: QueueCale
                           {b.rolloverStatus && (
                             <span className="font-extrabold mr-1">🔄 </span>
                           )}
-                          {b.patientName}
+                          {normalizePatientNamePrefix(b.patientName)}
                         </span>
                       </div>
                     );
@@ -411,7 +411,7 @@ export default function QueueCalendar({ onNavigateToDashboardAction }: QueueCale
               <div className="grid grid-cols-2 gap-4 text-xs">
                 <div>
                   <p className="text-neutral-400 mb-0.5">{t.patientName}</p>
-                  <p className="font-bold text-neutral-800">{selectedBooking.patientName}</p>
+                  <p className="font-bold text-neutral-800">{normalizePatientNamePrefix(selectedBooking.patientName)}</p>
                 </div>
                 <div>
                   <p className="text-neutral-400 mb-0.5">{t.hn}</p>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useDeferredValue } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { Booking, formatDateToDMY } from '../types';
+import { Booking, formatDateToDMY, normalizePatientNamePrefix, normalizePatientNameForMatch } from '../types';
 import {
   Eye,
   CheckCircle,
@@ -390,9 +390,11 @@ export default function DataTable({
     }
 
     const trimmedSearch = deferredSearchQuery;
+    const normSearch = normalizePatientNameForMatch(trimmedSearch);
     const matchesSearch =
       !trimmedSearch ||
       b.patientName.toLowerCase().includes(trimmedSearch.toLowerCase()) ||
+      (normSearch.length > 0 && normalizePatientNameForMatch(b.patientName).includes(normSearch)) ||
       b.hn.replace(/-/g, '').includes(trimmedSearch.replace(/-/g, '')) ||
       b.hn.toLowerCase().includes(trimmedSearch.toLowerCase());
 
@@ -430,9 +432,11 @@ export default function DataTable({
 
   const heldBookings = bookings.filter((b) => {
     const isHeld = b.holdStatus?.isHeld === true;
+    const normSearch = normalizePatientNameForMatch(deferredSearchQuery);
     const matchesSearch =
       !deferredSearchQuery ||
       b.patientName.toLowerCase().includes(deferredSearchQuery.toLowerCase()) ||
+      (normSearch.length > 0 && normalizePatientNameForMatch(b.patientName).includes(normSearch)) ||
       b.hn.replace(/-/g, '').includes(deferredSearchQuery.replace(/-/g, '')) ||
       b.hn.toLowerCase().includes(deferredSearchQuery.toLowerCase());
     return isHeld && matchesSearch;
@@ -564,7 +568,7 @@ export default function DataTable({
                   <tr key={b.id} className="hover:bg-slate-50/30">
                     <td className="p-3 font-semibold text-slate-600">{b.id}</td>
                     <td className="p-3 font-sans">
-                      <span className="font-bold text-slate-800 block">{b.patientName}</span>
+                      <span className="font-bold text-slate-800 block">{normalizePatientNamePrefix(b.patientName)}</span>
                       <span className="text-[9.5px] font-mono text-slate-400">HN: {b.hn}</span>
                     </td>
                     <td className="p-3 text-slate-700 bg-amber-50/20 max-w-xs truncate font-medium" title={b.holdStatus?.reason}>
@@ -663,7 +667,7 @@ export default function DataTable({
                       <td className="p-4">
                         <div className="flex items-center gap-2">
                           <span className={`font-bold text-slate-800 text-sm ${b.holdStatus?.isHeld ? 'text-slate-500 line-through' : ''}`}>
-                            {b.patientName}
+                            {normalizePatientNamePrefix(b.patientName)}
                           </span>
                           {clerkVerifiedValueDone && (
                             <span className="w-5 h-5 bg-blue-600 rounded-full flex items-center justify-center text-white text-[11px]" title="Physically Delivered to Ward">
@@ -1903,7 +1907,7 @@ export default function DataTable({
                 <div className="bg-slate-50/75 rounded-xl p-3.5 border border-slate-100 grid grid-cols-2 gap-3 text-sm">
                   <div className="min-w-0">
                     <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'ข้อมูลคนไข้' : 'Patient Name'}</span>
-                    <span className="font-bold text-slate-800 text-sm md:text-base break-words block">{activeVerifyingBooking.patientName}</span>
+                    <span className="font-bold text-slate-800 text-sm md:text-base break-words block">{normalizePatientNamePrefix(activeVerifyingBooking.patientName)}</span>
                   </div>
                   <div className="min-w-0">
                     <span className="text-[11px] uppercase font-bold text-slate-400 block">{language === 'TH' ? 'หมายเลข HN' : 'Hospital Number (HN)'}</span>
@@ -2466,7 +2470,7 @@ export default function DataTable({
               <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200/80 grid grid-cols-2 gap-2.5">
                 <div>
                   <span className="text-[9.5px] font-bold text-slate-400 uppercase block">ผู้ป่วย (Patient)</span>
-                  <span className="font-bold text-slate-900 text-xs">{confirmingClerkBooking.patientName}</span>
+                  <span className="font-bold text-slate-900 text-xs">{normalizePatientNamePrefix(confirmingClerkBooking.patientName)}</span>
                 </div>
                 <div>
                   <span className="text-[9.5px] font-bold text-slate-400 uppercase block">แผนก / ห้องยา (Dept / Loc)</span>
