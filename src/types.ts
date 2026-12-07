@@ -207,3 +207,20 @@ export function formatDateToDMY(dateStr: string): string {
   }
   return dateStr;
 }
+
+export interface DuplicateBookingCase {
+  id: string;
+  detectedAt: string;
+  sourceFileName: string;
+  rowNumber: number;
+  reason: string;
+  existingBookingId: string;
+  existingPatientName: string;
+  existingHn: string;
+  existingDateOfUse: string;
+  existingMedicationsSummary: string;
+  existingStatusSummary: string;
+  incomingBooking: Omit<Booking, 'id' | 'createdAt'>;
+  incomingCompleteStatus: string;
+}
+

@@ -1,0 +1,1259 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import * as XLSX from 'xlsx';
+import { useApp } from '../context/AppContext';
+import { Booking, BookingMedication, Drug, DuplicateBookingCase, formatDateToDMY } from '../types';
+import {
+  FileSpreadsheet,
+  Upload,
+  Download,
+  AlertTriangle,
+  AlertCircle,
+  CheckCircle2,
+  Trash2,
+  XCircle,
+  ShieldAlert,
+  CopyCheck,
+  PlusCircle,
+  Edit
+} from 'lucide-react';
+
+interface ParsedExcelRow {
+  rowKey: string;
+  rowNumber: number;
+  hn: string;
+  hnDigits: string;
+  patientName: string;
+  dateOfUse: string;
+  bookingDate: string;
+  department: string;
+  pharmacyLocation: string;
+  priceType: 'employee' | 'opd' | 'ipd' | 'it';
+  doctor: string;
+  nurse: string;
+  pharmacist: string;
+  regimen: string;
+  note: string;
+  rawComplete: string;
+  normalizedStatus: 'On process' | 'Complete' | 'Purchase' | 'Medicine' | 'Cancle';
+  rawDrugText: string;
+  rawStockCode: string;
+  quantity: number;
+  matchedMedications: BookingMedication[];
+  mode: 'General' | 'Oncology';
+  totalAmount: number;
+  missingDrugs: string[];
+  inFileDuplicateOfRow?: number;
+  matchedExistingBooking?: Booking;
+  duplicateReason?: string;
+}
+
+function formatHNAutoDash(rawVal: unknown): { formatted: string; digits: string } {
+  let digits = String(rawVal ?? '').replace(/\D/g, '');
+  if (!digits) return { formatted: '', digits: '' };
+
+  // Excel strips leading zero from numeric cells like 0213000249 -> 213000249
+  if (digits.length === 9 && digits.startsWith('2')) {
+    digits = '0' + digits;
+  } else if (digits.length === 8) {
+    digits = '02' + digits;
+  }
+
+  if (digits.length > 10) {
+    digits = digits.slice(0, 10);
+  }
+
+  let formatted = '';
+  if (digits.length > 0) formatted += digits.slice(0, 2);
+  if (digits.length > 2) formatted += '-' + digits.slice(2, 4);
+  if (digits.length > 4) formatted += '-' + digits.slice(4, 10);
+
+  return { formatted, digits };
+}
+
+function parseExcelDate(rawVal: unknown, fallbackIsoDate: string): string {
+  if (rawVal === null || rawVal === undefined || rawVal === '') return fallbackIsoDate;
+
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    let y = rawVal.getFullYear();
+    if (y > 2400) y -= 543;
+    const m = String(rawVal.getMonth() + 1).padStart(2, '0');
+    const d = String(rawVal.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  if (typeof rawVal === 'number' && rawVal > 20000 && rawVal < 80000) {
+    const parsed = XLSX.SSF.parse_date_code(rawVal);
+    if (parsed && parsed.y && parsed.m && parsed.d) {
+      let y = parsed.y;
+      if (y > 2400) y -= 543;
+      return `${y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+    }
+  }
+
+  const str = String(rawVal).trim();
+  if (!str) return fallbackIsoDate;
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    let y = parseInt(isoMatch[1], 10);
+    if (y > 2400) y -= 543;
+    return `${y}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    let y = parseInt(dmyMatch[3], 10);
+    if (y > 2400) y -= 543;
+    return `${y}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+  }
+
+  const d = new Date(str);
+  if (!isNaN(d.getTime())) {
+    let y = d.getFullYear();
+    if (y > 2400) y -= 543;
+    return `${y}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  return fallbackIsoDate;
+}
+
+function normalizeHeader(h: string): string {
+  return String(h || '')
+    .toLowerCase()
+    .replace(/[\s_\-./()]+/g, '');
+}
+
+function normalizeDrugStr(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function findColumnValue(row: Record<string, unknown>, aliases: string[]): unknown {
+  const entries = Object.entries(row);
+  for (const alias of aliases) {
+    const target = normalizeHeader(alias);
+    const exact = entries.find(([k]) => normalizeHeader(k) === target);
+    if (exact && String(exact[1] ?? '').trim() !== '') return exact[1];
+  }
+  for (const alias of aliases) {
+    const target = normalizeHeader(alias);
+    const partial = entries.find(([k]) => normalizeHeader(k).includes(target));
+    if (partial && String(partial[1] ?? '').trim() !== '') return partial[1];
+  }
+  return '';
+}
+
+function normalizeCompleteStatus(raw: unknown): 'On process' | 'Complete' | 'Purchase' | 'Medicine' | 'Cancle' {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!s || s.includes('on process') || s.includes('onprocess') || s === 'pending' || s.includes('กำลัง')) {
+    return 'On process';
+  }
+  if (s.includes('cancle') || s.includes('cancel') || s.includes('ยกเลิก')) {
+    return 'Cancle';
+  }
+  if (s.includes('purchase') || s.includes('order') || s.includes('สั่งซื้อ')) {
+    return 'Purchase';
+  }
+  if (s === 'medicine' || s.includes('med') || s.includes('verify') || s.includes('ตรวจสอบแล้ว')) {
+    return 'Medicine';
+  }
+  if (s.includes('complete') || s.includes('finish') || s.includes('done') || s.includes('เสร็จ')) {
+    return 'Complete';
+  }
+  return 'On process';
+}
+
+function normalizePriceType(raw: unknown): 'employee' | 'opd' | 'ipd' | 'it' {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s.includes('emp') || s.includes('พนักงาน')) return 'employee';
+  if (s.includes('ipd') || s.includes('ผู้ป่วยใน')) return 'ipd';
+  if (s === 'it' || s.includes('inter')) return 'it';
+  return 'opd';
+}
+
+function matchSingleDrug(
+  nameQuery: string,
+  stockCodeQuery: string,
+  drugs: Drug[]
+): Drug | undefined {
+  const codeClean = stockCodeQuery.trim().toLowerCase();
+  if (codeClean) {
+    const byCode = drugs.find((d) => !d.deleteRequested && d.stockCode.trim().toLowerCase() === codeClean);
+    if (byCode) return byCode;
+  }
+
+  const nameTrim = nameQuery.trim().toLowerCase();
+  if (!nameTrim) return undefined;
+
+  // 1. Exact lowercase name
+  const exact = drugs.find((d) => !d.deleteRequested && d.name.trim().toLowerCase() === nameTrim);
+  if (exact) return exact;
+
+  // 2. Normalized space-collapsed name or stock code inside drug column
+  const norm = normalizeDrugStr(nameQuery);
+  const byNorm = drugs.find(
+    (d) =>
+      !d.deleteRequested &&
+      (normalizeDrugStr(d.name) === norm || normalizeDrugStr(d.stockCode) === norm)
+  );
+  if (byNorm) return byNorm;
+
+  // 3. StartsWith / unique contains match when query >= 4 chars
+  if (norm.length >= 4) {
+    const startsWithMatches = drugs.filter(
+      (d) => !d.deleteRequested && normalizeDrugStr(d.name).startsWith(norm)
+    );
+    if (startsWithMatches.length === 1) return startsWithMatches[0];
+
+    const containsMatches = drugs.filter(
+      (d) =>
+        !d.deleteRequested &&
+        (normalizeDrugStr(d.name).includes(norm) || norm.includes(normalizeDrugStr(d.name)))
+    );
+    if (containsMatches.length === 1) return containsMatches[0];
+  }
+
+  return undefined;
+}
+
+function buildBookingPayloadFromParsed(row: ParsedExcelRow): Omit<Booking, 'id' | 'createdAt'> {
+  const nowIso = new Date().toISOString();
+  const nurseName = row.nurse.trim() || 'ไม่ระบุ';
+  const pharmacistName = row.pharmacist.trim() || 'Pharmacist';
+
+  let pharmacistVerification: Booking['pharmacistVerification'] = {
+    status: 'Pending',
+    verifiedBy: '',
+    verifiedAt: ''
+  };
+  let clerkVerification: Booking['clerkVerification'] = {
+    status: 'Pending',
+    verifiedBy: '',
+    verifiedAt: ''
+  };
+  let cancelStatus: Booking['cancelStatus'] | undefined = undefined;
+  let staffPharmacist = row.pharmacist.trim();
+
+  if (row.normalizedStatus === 'Complete') {
+    staffPharmacist = pharmacistName;
+    pharmacistVerification = {
+      status: 'Verified',
+      verifiedBy: pharmacistName,
+      verifiedAt: nowIso
+    };
+    clerkVerification = {
+      status: 'Ready-to-use',
+      orderedBy: 'แผนกคลังยา (Stock Room)',
+      orderedAt: nowIso,
+      verifiedBy: 'แผนกคลังยา (Stock Room)',
+      verifiedAt: nowIso
+    };
+  } else if (row.normalizedStatus === 'Purchase') {
+    staffPharmacist = pharmacistName;
+    pharmacistVerification = {
+      status: 'Verified',
+      verifiedBy: pharmacistName,
+      verifiedAt: nowIso
+    };
+    clerkVerification = {
+      status: 'Accepted',
+      orderedBy: 'แผนกคลังยา (Stock Room)',
+      orderedAt: nowIso,
+      verifiedBy: '',
+      verifiedAt: ''
+    };
+  } else if (row.normalizedStatus === 'Medicine') {
+    staffPharmacist = pharmacistName;
+    pharmacistVerification = {
+      status: 'Verified',
+      verifiedBy: pharmacistName,
+      verifiedAt: nowIso
+    };
+    clerkVerification = {
+      status: 'Pending',
+      verifiedBy: '',
+      verifiedAt: ''
+    };
+  } else if (row.normalizedStatus === 'Cancle') {
+    cancelStatus = {
+      isRequested: true,
+      reason: 'ยกเลิกใช้',
+      requestedByName: nurseName,
+      requestedAt: nowIso,
+      approved: true,
+      rejected: false,
+      reviewedBy: 'Admin',
+      reviewedAt: nowIso
+    };
+  }
+
+  return {
+    bookingDate: row.bookingDate,
+    hn: row.hn,
+    patientName: row.patientName,
+    dateOfUse: row.dateOfUse,
+    department: row.department || 'OPD',
+    pharmacyLocation: row.pharmacyLocation || '',
+    mode: row.mode,
+    medications: row.matchedMedications,
+    totalAmount: row.totalAmount,
+    prescriptionImage: '',
+    regimen: row.regimen || '',
+    note: row.note || '',
+    staff: {
+      doctor: row.doctor || '',
+      nurse: nurseName,
+      pharmacist: staffPharmacist,
+      creatorId: 'excel-import',
+      creatorName: 'Admin (Excel Import)'
+    },
+    pharmacistVerification,
+    clerkVerification,
+    ...(cancelStatus ? { cancelStatus } : {})
+  };
+}
+
+const EXCEL_DRAFT_STORAGE_KEY = 'rxnexus_excel_import_draft';
+
+interface ExcelImportPanelProps {
+  onEditInBookingForm?: () => void;
+}
+
+export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPanelProps) {
+  const {
+    currentUser,
+    bookings,
+    drugs,
+    language,
+    spawnAlert,
+    importBookingsFromExcel,
+    adminDuplicateCases,
+    addAdminDuplicateCases,
+    resolveAdminDuplicateCase,
+    clearAdminDuplicateCases
+  } = useApp();
+
+  const [parsedRows, setParsedRows] = useState<ParsedExcelRow[]>(() => {
+    try {
+      const saved = sessionStorage.getItem(EXCEL_DRAFT_STORAGE_KEY);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed?.rows) ? parsed.rows : [];
+    } catch {
+      return [];
+    }
+  });
+  const [sourceFileName, setSourceFileName] = useState<string>(() => {
+    try {
+      const saved = sessionStorage.getItem(EXCEL_DRAFT_STORAGE_KEY);
+      if (!saved) return '';
+      const parsed = JSON.parse(saved);
+      return typeof parsed?.fileName === 'string' ? parsed.fileName : '';
+    } catch {
+      return '';
+    }
+  });
+  const [isImporting, setIsImporting] = useState(false);
+  const [showRemoveDupConfirm, setShowRemoveDupConfirm] = useState(false);
+
+  useEffect(() => {
+    if (currentUser?.role !== 'Admin') return;
+    try {
+      if (parsedRows.length === 0) {
+        sessionStorage.removeItem(EXCEL_DRAFT_STORAGE_KEY);
+      } else {
+        const lightweightRows = parsedRows.map((row) => ({
+          ...row,
+          matchedExistingBooking: row.matchedExistingBooking
+            ? { ...row.matchedExistingBooking, prescriptionImage: '' }
+            : undefined
+        }));
+        sessionStorage.setItem(
+          EXCEL_DRAFT_STORAGE_KEY,
+          JSON.stringify({ fileName: sourceFileName, rows: lightweightRows })
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [parsedRows, sourceFileName, currentUser?.role]);
+
+  const inFileDuplicates = useMemo(
+    () => parsedRows.filter((r) => r.inFileDuplicateOfRow !== undefined),
+    [parsedRows]
+  );
+
+  const dbDuplicates = useMemo(
+    () => parsedRows.filter((r) => r.inFileDuplicateOfRow === undefined && !!r.matchedExistingBooking),
+    [parsedRows]
+  );
+
+  const missingDrugRows = useMemo(
+    () => parsedRows.filter((r) => r.missingDrugs.length > 0),
+    [parsedRows]
+  );
+
+  const readyToImportRows = useMemo(
+    () =>
+      parsedRows.filter(
+        (r) =>
+          r.inFileDuplicateOfRow === undefined &&
+          !r.matchedExistingBooking &&
+          r.missingDrugs.length === 0 &&
+          r.matchedMedications.length > 0 &&
+          r.patientName.trim().length > 0 &&
+          r.hn.trim().length > 0
+      ),
+    [parsedRows]
+  );
+
+  // Strict Admin-only guard
+  if (currentUser?.role !== 'Admin') {
+    return null;
+  }
+
+  const handleEditRowInBookingForm = (row: ParsedExcelRow) => {
+    try {
+      localStorage.setItem(
+        'rxnexus_prefill_excel_row',
+        JSON.stringify({
+          rowKey: row.rowKey,
+          hn: row.hn,
+          patientName: row.patientName,
+          dateOfUse: row.dateOfUse,
+          bookingDate: row.bookingDate,
+          department: row.department,
+          pharmacyLocation: row.pharmacyLocation,
+          priceType: row.priceType,
+          doctor: row.doctor,
+          nurse: row.nurse,
+          pharmacist: row.pharmacist,
+          regimen: row.regimen,
+          note: row.note,
+          matchedMedications: row.matchedMedications,
+          missingDrugs: row.missingDrugs,
+          rawDrugText: row.rawDrugText,
+          quantity: row.quantity,
+          normalizedStatus: row.normalizedStatus,
+          mode: row.mode
+        })
+      );
+      onEditInBookingForm?.();
+    } catch (err) {
+      console.error('Failed to store Excel prefill row:', err);
+      spawnAlert('ไม่สามารถเปิดหน้าจองยาได้ กรุณาลองใหม่อีกครั้ง', 'error');
+    }
+  };
+
+  const handleDownloadTemplate = () => {
+    const sampleData = [
+      {
+        HN: '0213000249',
+        'Patient Name': 'นาย ทดสอบ ระบบ',
+        'Date of Use': new Date().toISOString().split('T')[0],
+        Department: 'Fertility',
+        'Pharmacy Location': 'Phar IV',
+        'Drug Name': drugs[0]?.name || 'Paclitaxel 100mg',
+        Qty: 1,
+        'Price Type': 'opd',
+        Doctor: 'นพ. สมชาย',
+        Nurse: '',
+        Pharmacist: '',
+        Regimen: '',
+        Note: 'นำเข้าจาก Excel',
+        Complete: 'On process'
+      },
+      {
+        HN: '02-14-000888',
+        'Patient Name': 'นาง ตัวอย่าง ครบถ้วน',
+        'Date of Use': new Date().toISOString().split('T')[0],
+        Department: 'Oncology',
+        'Pharmacy Location': 'Phar IV',
+        'Drug Name': drugs[1]?.name || drugs[0]?.name || 'Docetaxel 80mg',
+        Qty: 2,
+        'Price Type': 'opd',
+        Doctor: 'พญ. วิภา',
+        Nurse: 'พว. สมศรี',
+        Pharmacist: '',
+        Regimen: '',
+        Note: '',
+        Complete: 'Complete'
+      }
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'BookingsImport');
+    XLSX.writeFile(wb, 'rxnexus_excel_import_template.xlsx');
+    spawnAlert(
+      language === 'TH' ? 'ดาวน์โหลดไฟล์ตัวอย่าง Excel เรียบร้อยแล้ว' : 'Downloaded Excel template.',
+      'success'
+    );
+  };
+
+  const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const workbook = XLSX.read(arrayBuf, { type: 'array', cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      if (!firstSheetName) {
+        spawnAlert('ไม่พบข้อมูล Sheet ในไฟล์ Excel', 'error');
+        return;
+      }
+
+      const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheetName], {
+        defval: ''
+      });
+
+      if (rawJson.length === 0) {
+        spawnAlert('ไฟล์ Excel ว่างเปล่า ไม่มีแถวข้อมูล', 'warning');
+        return;
+      }
+
+      const todayIso = new Date().toISOString().split('T')[0];
+      const seenInFileSignatures = new Map<string, number>();
+      const nextRows: ParsedExcelRow[] = [];
+      const missingDrugSet = new Set<string>();
+      let inFileDupCount = 0;
+      let dbDupCount = 0;
+
+      rawJson.forEach((rawRow, idx) => {
+        const rowNumber = idx + 2; // Excel row number (header = row 1)
+        const rawHn = findColumnValue(rawRow, ['hn', 'hospitalnumber', 'เลขhn', 'รหัสผู้ป่วย', 'รหัสคนไข้']);
+        const rawPatientName = String(
+          findColumnValue(rawRow, ['patientname', 'name', 'ชื่อผู้ป่วย', 'ชื่อคนไข้', 'ชื่อนามสกุล', 'ชื่อสกุล', 'ชื่อ']) || ''
+        ).trim();
+
+        const { formatted: hnFormatted, digits: hnDigits } = formatHNAutoDash(rawHn);
+
+        // Skip completely blank trailing rows
+        if (!hnDigits && !rawPatientName) return;
+
+        const dateOfUse = parseExcelDate(
+          findColumnValue(rawRow, ['dateofuse', 'usedate', 'วันที่ใช้ยา', 'วันที่สั่งใช้ยา', 'วันใช้ยา', 'วันที่นัด', 'date']),
+          todayIso
+        );
+        const bookingDate = parseExcelDate(
+          findColumnValue(rawRow, ['bookingdate', 'วันที่จอง', 'วันที่บันทึก']),
+          todayIso
+        );
+        const department = String(
+          findColumnValue(rawRow, ['department', 'dept', 'ward', 'แผนกที่สั่งใช้ยา', 'แผนก', 'วอร์ด']) || 'OPD'
+        ).trim();
+        const pharmacyLocation = String(
+          findColumnValue(rawRow, ['pharmacylocation', 'location', 'ห้องยาที่จองใช้ยา', 'ห้องยาที่จ่ายยา', 'ห้องยา']) || ''
+        ).trim();
+        const priceType = normalizePriceType(
+          findColumnValue(rawRow, ['pricetype', 'patienttype', 'สิทธิ', 'ประเภทผู้ป่วย'])
+        );
+        const doctor = String(
+          findColumnValue(rawRow, ['doctor', 'dr', 'แพทย์ผู้สั่งยา', 'แพทย์']) || ''
+        ).trim();
+        const nurseRaw = String(
+          findColumnValue(rawRow, ['nurse', 'booker', 'requester', 'ผู้จองยา', 'ผู้จอง', 'พยาบาลผู้จองยา', 'พยาบาล']) || ''
+        ).trim();
+        const nurse = nurseRaw || 'ไม่ระบุ';
+        const pharmacist = String(
+          findColumnValue(rawRow, ['pharmacist', 'เภสัชกร', 'ผู้ทวนสอบ', 'ผู้ตรวจสอบ']) || ''
+        ).trim();
+        const regimen = String(findColumnValue(rawRow, ['regimen', 'สูตรยา']) || '').trim();
+        const note = String(findColumnValue(rawRow, ['note', 'remark', 'หมายเหตุ']) || '').trim();
+        const rawComplete = String(
+          findColumnValue(rawRow, ['complete', 'completestatus', 'status', 'สถานะ', 'state']) || 'On process'
+        ).trim();
+        const normalizedStatus = normalizeCompleteStatus(rawComplete);
+
+        const rawDrugText = String(
+          findColumnValue(rawRow, ['drugname', 'medicationname', 'medication', 'medicine', 'drug', 'รายการยา', 'ชื่อยา']) || ''
+        ).trim();
+        const rawStockCode = String(
+          findColumnValue(rawRow, ['stockcode', 'drugcode', 'รหัสยา']) || ''
+        ).trim();
+        const qtyRaw = Number(findColumnValue(rawRow, ['qty', 'quantity', 'amount', 'จำนวน']));
+        const quantity = !isNaN(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
+
+        const matchedMedications: BookingMedication[] = [];
+        const missingDrugs: string[] = [];
+
+        if (!rawDrugText && !rawStockCode) {
+          missingDrugs.push('(ไม่ระบุชื่อยา)');
+          missingDrugSet.add('(ไม่ระบุชื่อยา)');
+        } else {
+          // Try matching whole drug string first
+          const wholeMatch = matchSingleDrug(rawDrugText, rawStockCode, drugs);
+          if (wholeMatch) {
+            const unitPrice = Number(wholeMatch.prices?.[priceType] ?? wholeMatch.prices?.opd ?? 0);
+            matchedMedications.push({
+              drugId: wholeMatch.id,
+              drugName: wholeMatch.name,
+              stockCode: wholeMatch.stockCode,
+              quantity,
+              priceType,
+              unitPrice,
+              totalPrice: unitPrice * quantity
+            });
+          } else {
+            // Try splitting multi-drug cell by newline, semicolon, or pipe
+            const tokens = rawDrugText
+              .split(/[\n;|]+/)
+              .map((t) => t.trim())
+              .filter(Boolean);
+            if (tokens.length === 0) {
+              const label = rawStockCode || '(ไม่ระบุชื่อยา)';
+              missingDrugs.push(label);
+              missingDrugSet.add(label);
+            } else {
+              tokens.forEach((tok) => {
+                // Support optional trailing x2 or *2
+                const qtySuffixMatch = tok.match(/^(.*?)\s*[xX*]\s*(\d+)$/);
+                const cleanName = qtySuffixMatch ? qtySuffixMatch[1].trim() : tok;
+                const itemQty = qtySuffixMatch ? Math.max(1, parseInt(qtySuffixMatch[2], 10)) : quantity;
+                const found = matchSingleDrug(cleanName, tokens.length === 1 ? rawStockCode : '', drugs);
+                if (found) {
+                  const unitPrice = Number(found.prices?.[priceType] ?? found.prices?.opd ?? 0);
+                  matchedMedications.push({
+                    drugId: found.id,
+                    drugName: found.name,
+                    stockCode: found.stockCode,
+                    quantity: itemQty,
+                    priceType,
+                    unitPrice,
+                    totalPrice: unitPrice * itemQty
+                  });
+                } else {
+                  missingDrugs.push(cleanName);
+                  missingDrugSet.add(cleanName);
+                }
+              });
+            }
+          }
+        }
+
+        const hasOncoDrug = matchedMedications.some((m) => {
+          const d = drugs.find((x) => x.id === m.drugId);
+          return d?.type === 'Oncology';
+        });
+        const mode: 'General' | 'Oncology' = hasOncoDrug ? 'Oncology' : 'General';
+        const totalAmount = matchedMedications.reduce((sum, m) => sum + m.totalPrice, 0);
+
+        const drugSig =
+          matchedMedications.length > 0
+            ? matchedMedications.map((m) => `${m.drugId}:${m.quantity}`).sort().join(',')
+            : normalizeDrugStr(rawDrugText);
+        const signature = `${hnDigits}__${dateOfUse}__${drugSig}__${normalizedStatus}`;
+
+        let inFileDuplicateOfRow: number | undefined = undefined;
+        if (seenInFileSignatures.has(signature)) {
+          inFileDuplicateOfRow = seenInFileSignatures.get(signature);
+          inFileDupCount++;
+        } else {
+          seenInFileSignatures.set(signature, rowNumber);
+        }
+
+        // Check existing database records (NEVER mutate existing records!)
+        let matchedExistingBooking: Booking | undefined = undefined;
+        let duplicateReason: string | undefined = undefined;
+        if (inFileDuplicateOfRow === undefined && hnDigits) {
+          const existingMatch = bookings.find((b) => {
+            if (b.cancelStatus?.approved) return false;
+            const bHnDigits = (b.hn || '').replace(/\D/g, '');
+            if (bHnDigits !== hnDigits || b.dateOfUse !== dateOfUse) return false;
+            // Same HN + same dateOfUse -> check if overlapping drug or same patient
+            const existingDrugIds = new Set((b.medications || []).map((m) => m.drugId));
+            const hasDrugOverlap =
+              matchedMedications.length === 0 ||
+              matchedMedications.some((m) => existingDrugIds.has(m.drugId));
+            return hasDrugOverlap;
+          });
+          if (existingMatch) {
+            matchedExistingBooking = existingMatch;
+            duplicateReason = `ซ้ำกับรายการเดิมในระบบ (${existingMatch.id}) — HN ${existingMatch.hn} วันที่ใช้ยา ${formatDateToDMY(existingMatch.dateOfUse)}`;
+            dbDupCount++;
+          }
+        }
+
+        nextRows.push({
+          rowKey: `excel-row-${idx}-${Date.now()}`,
+          rowNumber,
+          hn: hnFormatted,
+          hnDigits,
+          patientName: rawPatientName,
+          dateOfUse,
+          bookingDate,
+          department,
+          pharmacyLocation,
+          priceType,
+          doctor,
+          nurse,
+          pharmacist,
+          regimen,
+          note,
+          rawComplete,
+          normalizedStatus,
+          rawDrugText,
+          rawStockCode,
+          quantity,
+          matchedMedications,
+          mode,
+          totalAmount,
+          missingDrugs,
+          inFileDuplicateOfRow,
+          matchedExistingBooking,
+          duplicateReason
+        });
+      });
+
+      setParsedRows(nextRows);
+      setSourceFileName(file.name);
+
+      if (missingDrugSet.size > 0) {
+        spawnAlert(
+          `⚠️ แจ้งเตือน Admin: ไม่พบรายการยาในฐานข้อมูล ${missingDrugSet.size} รายการ (${Array.from(missingDrugSet).slice(0, 5).join(', ')}${missingDrugSet.size > 5 ? '...' : ''})`,
+          'error'
+        );
+      }
+      if (inFileDupCount > 0) {
+        spawnAlert(
+          `⚠️ พบข้อมูลซ้ำภายในไฟล์ Excel จำนวน ${inFileDupCount} แถว กรุณาตรวจสอบหรือกด Remove Duplicate ก่อนนำเข้า`,
+          'warning'
+        );
+      }
+      if (dbDupCount > 0) {
+        spawnAlert(
+          `⚠️ พบข้อมูลซ้ำกับรายการเดิมในระบบ ${dbDupCount} รายการ ระบบจะส่งไปยังหน้า Admin Duplicate Review โดยไม่ทับข้อมูลเดิม`,
+          'warning'
+        );
+      }
+      if (missingDrugSet.size === 0 && inFileDupCount === 0 && dbDupCount === 0) {
+        spawnAlert(
+          `อ่านไฟล์ Excel "${file.name}" สำเร็จ ${nextRows.length} รายการ พร้อมนำเข้า!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      console.error('Excel parse error:', err);
+      spawnAlert(`ไม่สามารถอ่านไฟล์ Excel ได้: ${err?.message || 'Unknown error'}`, 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const executeRemoveInFileDuplicates = () => {
+    const removedCount = inFileDuplicates.length;
+    setParsedRows((prev) => prev.filter((r) => r.inFileDuplicateOfRow === undefined));
+    setShowRemoveDupConfirm(false);
+    spawnAlert(
+      `ลบข้อมูลที่ซ้ำกันในไฟล์ออกแล้ว ${removedCount} แถว (คงเหลือข้อมูลไม่ซ้ำไว้ครบถ้วน)`,
+      'success'
+    );
+  };
+
+  const handleCommitExcelImport = async () => {
+    if (inFileDuplicates.length > 0) {
+      spawnAlert(
+        `⚠️ กรุณากด Remove Duplicate เพื่อจัดการข้อมูลซ้ำภายในไฟล์ (${inFileDuplicates.length} แถว) ก่อนนำเข้า`,
+        'warning'
+      );
+      setShowRemoveDupConfirm(true);
+      return;
+    }
+
+    if (missingDrugRows.length > 0) {
+      const missingList = Array.from(new Set(missingDrugRows.flatMap((r) => r.missingDrugs))).join(', ');
+      spawnAlert(
+        `⚠️ มีรายการยาที่ไม่มีในระบบ: ${missingList} (ระบบจะข้ามแถวที่ยาไม่ตรง เพื่อไม่ให้ข้อมูลผิดพลาด)`,
+        'warning'
+      );
+    }
+
+    setIsImporting(true);
+    try {
+      // 1. Send DB duplicates to Admin Duplicate Review queue WITHOUT touching existing DB records
+      if (dbDuplicates.length > 0) {
+        const newDupCases: DuplicateBookingCase[] = dbDuplicates.map((row) => {
+          const ex = row.matchedExistingBooking!;
+          const exPhStatus = ex.pharmacistVerification?.status || 'Pending';
+          const exClerkStatus = ex.clerkVerification?.status || 'Pending';
+          const exMedsSummary = (ex.medications || []).map((m) => `${m.drugName} x${m.quantity}`).join(', ');
+          return {
+            id: `dup-${Date.now()}-${row.rowNumber}-${Math.random().toString(36).slice(2, 6)}`,
+            detectedAt: new Date().toISOString(),
+            sourceFileName: sourceFileName || 'Excel Import',
+            rowNumber: row.rowNumber,
+            reason: row.duplicateReason || 'ซ้ำกับรายการเดิมในระบบ',
+            existingBookingId: ex.id,
+            existingPatientName: ex.patientName,
+            existingHn: ex.hn,
+            existingDateOfUse: ex.dateOfUse,
+            existingMedicationsSummary: exMedsSummary || '-',
+            existingStatusSummary: ex.cancelStatus?.approved
+              ? 'Cancelled'
+              : `Rx: ${exPhStatus} / Stock: ${exClerkStatus}`,
+            incomingBooking: buildBookingPayloadFromParsed(row),
+            incomingCompleteStatus: row.normalizedStatus
+          };
+        });
+        addAdminDuplicateCases(newDupCases);
+        spawnAlert(
+          `ส่งเคสซ้ำกับข้อมูลเดิมในระบบจำนวน ${newDupCases.length} รายการ ไปยังส่วน Admin Duplicate Review แล้ว (ข้อมูลเดิมปลอดภัย 100%)`,
+          'warning'
+        );
+      }
+
+      // 2. Import clean, non-duplicate, drug-matched rows as brand-new bookings
+      if (readyToImportRows.length > 0) {
+        const payloads = readyToImportRows.map((row) => buildBookingPayloadFromParsed(row));
+        const res = await importBookingsFromExcel(payloads);
+        if (!res.success) {
+          spawnAlert(`นำเข้าไม่สำเร็จ: ${res.error || 'Unknown error'}`, 'error');
+          return;
+        }
+      } else if (dbDuplicates.length === 0) {
+        spawnAlert('ไม่มีรายการที่พร้อมนำเข้า (ตรวจสอบรายการยาที่ไม่พบในระบบ)', 'warning');
+        return;
+      }
+
+      // Keep only missing-drug rows in preview so Admin still sees which drugs need to be added, or clear imported ones
+      setParsedRows((prev) => prev.filter((r) => r.missingDrugs.length > 0));
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  return (
+    <div className="bg-white p-6 md:p-8 rounded-2xl border border-indigo-200 shadow-sm space-y-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+        <div className="flex items-center gap-3.5">
+          <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl border border-emerald-200">
+            <FileSpreadsheet className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">
+              <span>{language === 'TH' ? 'นำเข้าข้อมูลการจองยาจากไฟล์ Excel (Admin Only)' : 'Batch Excel Booking Import (Admin Only)'}</span>
+              <span className="text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full">
+                Admin Exclusive
+              </span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              {language === 'TH'
+                ? 'รองรับไฟล์ .xlsx / .xls / .csv • เติมขีด HN อัตโนมัติ (0213000249 → 02-13-000249) • จับคู่รายการยาและสถานะ Complete โดยไม่กระทบข้อมูลเดิม'
+                : 'Supports .xlsx / .xls / .csv with automatic HN dash formatting, drug matching, status mapping, and safe duplicate review.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{language === 'TH' ? 'โหลดไฟล์ตัวอย่าง Excel' : 'Excel Template'}</span>
+          </button>
+
+          <input
+            id="admin-excel-upload-input"
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleExcelFileChange}
+            className="hidden"
+          />
+          <label
+            htmlFor="admin-excel-upload-input"
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm hover:shadow-md cursor-pointer transition-all active:scale-95"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{language === 'TH' ? 'อัปโหลดไฟล์ Excel' : 'Upload Excel File'}</span>
+          </label>
+        </div>
+      </div>
+
+      {/* Status Mapping Reference */}
+      <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-[11px]">
+        <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+          <span className="font-extrabold text-amber-700 block">On process</span>
+          <span className="text-slate-500">พยาบาลจองยามาแล้ว (ไม่มีชื่อใส่ &quot;ไม่ระบุ&quot;)</span>
+        </div>
+        <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+          <span className="font-extrabold text-emerald-700 block">Complete</span>
+          <span className="text-slate-500">เสร็จสมบูรณ์: Pharmacist + แผนกคลังยา (Stock Room)</span>
+        </div>
+        <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+          <span className="font-extrabold text-indigo-700 block">Purchase</span>
+          <span className="text-slate-500">สั่งซื้อสำเร็จ รอจัดส่ง: แผนกคลังยา (Stock Room)</span>
+        </div>
+        <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+          <span className="font-extrabold text-blue-700 block">Medicine</span>
+          <span className="text-slate-500">เภสัชกรตรวจสอบแล้ว: ลงชื่อ Pharmacist</span>
+        </div>
+        <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+          <span className="font-extrabold text-rose-700 block">Cancle</span>
+          <span className="text-slate-500">ยกเลิกใช้ยา (ระบุเหตุผล: ยกเลิกใช้)</span>
+        </div>
+      </div>
+
+      {/* Preview & Validation Summary when Excel file is loaded */}
+      {parsedRows.length > 0 && (
+        <div className="space-y-4 border border-slate-200 rounded-2xl p-4 md:p-5 bg-slate-50/40">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <span>ไฟล์ที่โหลด: {sourceFileName}</span>
+                <span className="text-xs font-mono bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full">
+                  ทั้งหมด {parsedRows.length} แถว
+                </span>
+              </h3>
+              <p className="text-xs text-slate-500">
+                พร้อมนำเข้า <strong className="text-emerald-700">{readyToImportRows.length}</strong> •{' '}
+                ซ้ำในไฟล์ <strong className="text-amber-700">{inFileDuplicates.length}</strong> •{' '}
+                ซ้ำกับระบบ <strong className="text-orange-700">{dbDuplicates.length}</strong> •{' '}
+                ไม่พบชื่อยา <strong className="text-rose-700">{missingDrugRows.length}</strong>
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {inFileDuplicates.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    spawnAlert(
+                      `⚠️ แจ้งเตือนก่อนลบ: พบข้อมูลซ้ำในไฟล์ ${inFileDuplicates.length} แถว`,
+                      'warning'
+                    );
+                    setShowRemoveDupConfirm(true);
+                  }}
+                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove Duplicate ({inFileDuplicates.length})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setParsedRows([])}
+                className="px-3 py-2 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                ล้างรายการ
+              </button>
+
+              <button
+                type="button"
+                disabled={isImporting || (readyToImportRows.length === 0 && dbDuplicates.length === 0)}
+                onClick={handleCommitExcelImport}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  {isImporting
+                    ? 'กำลังนำเข้า...'
+                    : `ยืนยันนำเข้า (${readyToImportRows.length} ใหม่${dbDuplicates.length > 0 ? ` + ส่ง ${dbDuplicates.length} ซ้ำไป Review` : ''})`}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Missing Drug Alert Banner */}
+          {missingDrugRows.length > 0 && (
+            <div className="bg-rose-50 border-2 border-rose-300 rounded-xl p-3.5 flex items-start gap-3 text-rose-900">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="text-xs space-y-1">
+                <p className="font-extrabold">
+                  แจ้งเตือน Admin: พบรายการยาที่ไม่มีอยู่ในฐานข้อมูลยา ({missingDrugRows.length} แถว)
+                </p>
+                <p className="text-rose-800">
+                  รายการที่ไม่มีชื่อยาในฐานข้อมูลจะยังไม่ถูกนำเข้าอัตโนมัติ กรุณาตรวจสอบหรือเพิ่มยาในเมนูคลังยาก่อน:{' '}
+                  <span className="font-mono font-bold">
+                    {Array.from(new Set(missingDrugRows.flatMap((r) => r.missingDrugs))).join(', ')}
+                  </span>
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* In-file Duplicate Alert Banner */}
+          {inFileDuplicates.length > 0 && (
+            <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3.5 flex items-start justify-between gap-3 text-amber-900 flex-wrap">
+              <div className="flex items-start gap-2.5 text-xs">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-extrabold">
+                    แจ้งเตือน: พบข้อมูลซ้ำกันภายในไฟล์ Excel ({inFileDuplicates.length} แถว)
+                  </p>
+                  <p className="text-amber-800">
+                    กรุณาตรวจสอบหรือกดปุ่ม Remove Duplicate เพื่อลบข้อมูลที่ซ้ำในไฟล์ก่อนดำเนินการนำเข้า
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Parsed Rows Preview Table */}
+          <div className="border border-slate-200 rounded-xl overflow-x-auto max-h-80 overflow-y-auto bg-white">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-slate-100 text-slate-600 uppercase text-[10px] font-extrabold border-b border-slate-200 z-10">
+                <tr>
+                  <th className="p-2.5">Row</th>
+                  <th className="p-2.5">HN (Auto-Dash)</th>
+                  <th className="p-2.5">ผู้ป่วย / แผนก</th>
+                  <th className="p-2.5">วันที่ใช้ยา</th>
+                  <th className="p-2.5">รายการยา</th>
+                  <th className="p-2.5">ผู้จอง</th>
+                  <th className="p-2.5">สถานะ (Complete)</th>
+                  <th className="p-2.5">ผลการตรวจสอบ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {parsedRows.map((r) => (
+                  <tr
+                    key={r.rowKey}
+                    className={
+                      r.missingDrugs.length > 0
+                        ? 'bg-rose-50/60'
+                        : r.inFileDuplicateOfRow !== undefined
+                        ? 'bg-amber-50/70'
+                        : r.matchedExistingBooking
+                        ? 'bg-orange-50/70'
+                        : 'hover:bg-slate-50/70'
+                    }
+                  >
+                    <td className="p-2.5 font-mono text-[11px] text-slate-500">#{r.rowNumber}</td>
+                    <td className="p-2.5 font-mono font-bold text-blue-700 whitespace-nowrap">{r.hn || '-'}</td>
+                    <td className="p-2.5">
+                      <span className="font-bold text-slate-800 block">{r.patientName || '-'}</span>
+                      <span className="text-[10px] text-slate-500">{r.department} {r.pharmacyLocation ? `• ${r.pharmacyLocation}` : ''}</span>
+                    </td>
+                    <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatDateToDMY(r.dateOfUse)}</td>
+                    <td className="p-2.5 max-w-[240px]">
+                      {r.matchedMedications.length > 0 && (
+                        <div className="space-y-0.5">
+                          {r.matchedMedications.map((m, i) => (
+                            <span key={i} className="block text-[11px] font-semibold text-slate-800 truncate">
+                              ✓ {m.drugName} x{m.quantity}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {r.missingDrugs.length > 0 && (
+                        <div className="space-y-1.5 mt-0.5">
+                          <span className="text-[11px] font-bold text-rose-700 block">
+                            ✗ ไม่พบในระบบ: {r.missingDrugs.join(', ')}
+                          </span>
+                          {onEditInBookingForm && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditRowInBookingForm(r)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold shadow-xs transition-all active:scale-95 cursor-pointer"
+                            >
+                              <Edit className="w-3 h-3" />
+                              <span>{language === 'TH' ? 'Edit (แก้ไขในหน้าจองยา)' : 'Edit in Booking Form'}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-2.5 text-[11px] font-semibold text-slate-700">{r.nurse}</td>
+                    <td className="p-2.5">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-200 whitespace-nowrap">
+                        {r.normalizedStatus}
+                      </span>
+                    </td>
+                    <td className="p-2.5 text-[11px] font-bold">
+                      {r.missingDrugs.length > 0 ? (
+                        <span className="text-rose-700">ไม่มีรายการยาในระบบ</span>
+                      ) : r.inFileDuplicateOfRow !== undefined ? (
+                        <span className="text-amber-700">ซ้ำกับแถว #{r.inFileDuplicateOfRow} ในไฟล์</span>
+                      ) : r.matchedExistingBooking ? (
+                        <span className="text-orange-700">ซ้ำกับ {r.matchedExistingBooking.id} (รอ Admin Review)</span>
+                      ) : (
+                        <span className="text-emerald-700">✓ พร้อมนำเข้า</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Admin-Only Duplicate Case Review Panel */}
+      <div className="border-2 border-amber-200 bg-amber-50/35 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 bg-amber-100 text-amber-800 rounded-lg">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-extrabold text-amber-950 flex items-center gap-2">
+                <span>{language === 'TH' ? 'Admin Review Duplicate Case (รายการซ้ำกับข้อมูลเดิม)' : 'Admin Duplicate Case Review'}</span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-200 text-amber-900">
+                  {adminDuplicateCases.length}
+                </span>
+              </h3>
+              <p className="text-xs text-amber-800/80">
+                {language === 'TH'
+                  ? 'แสดงเฉพาะหน้า User Admin เท่านั้น · ข้อมูลเดิมที่บันทึกไว้ในระบบแล้วจะไม่ถูกลบหรือเขียนทับโดยเด็ดขาด'
+                  : 'Visible to Admin only. Existing clinical records are preserved intact and never overwritten.'}
+              </p>
+            </div>
+          </div>
+
+          {adminDuplicateCases.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                clearAdminDuplicateCases();
+                spawnAlert('ล้างรายการซ้ำที่รอ Review ทั้งหมดแล้ว (ข้อมูลเดิมในระบบปลอดภัย)', 'info');
+              }}
+              className="px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>ลบรายการซ้ำทั้งหมด (ไม่ทับของเดิม)</span>
+            </button>
+          )}
+        </div>
+
+        {adminDuplicateCases.length === 0 ? (
+          <div className="bg-white/80 border border-amber-200/70 rounded-xl p-5 text-center text-xs text-slate-500 flex flex-col items-center gap-1.5">
+            <CopyCheck className="w-6 h-6 text-emerald-500" />
+            <span className="font-semibold text-slate-600">
+              {language === 'TH' ? 'ไม่มีรายการซ้ำที่รอการตรวจสอบจาก Admin' : 'No duplicate cases pending Admin review.'}
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {adminDuplicateCases.map((dup) => (
+              <div key={dup.id} className="bg-white border border-amber-300 rounded-xl p-4 shadow-3xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                  <span className="text-xs font-extrabold text-amber-900 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    <span>{dup.reason}</span>
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {dup.sourceFileName} (Row #{dup.rowNumber})
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1">
+                    <span className="text-[10px] font-extrabold uppercase text-slate-500 block">
+                      ข้อมูลเดิมที่มีอยู่ในระบบ (ปลอดภัย ไม่ถูกแก้ไข)
+                    </span>
+                    <p className="font-bold text-slate-800">
+                      {dup.existingPatientName} • <span className="font-mono text-blue-700">{dup.existingHn}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      รหัสใบจอง: <strong className="font-mono">{dup.existingBookingId}</strong> | วันที่ใช้ยา: {formatDateToDMY(dup.existingDateOfUse)}
+                    </p>
+                    <p className="text-[11px] text-slate-700">ยา: {dup.existingMedicationsSummary}</p>
+                    <p className="text-[10.5px] font-semibold text-emerald-700">สถานะ: {dup.existingStatusSummary}</p>
+                  </div>
+
+                  <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-1">
+                    <span className="text-[10px] font-extrabold uppercase text-amber-800 block">
+                      ข้อมูลใหม่จาก Excel ที่ตรวจพบว่าซ้ำ
+                    </span>
+                    <p className="font-bold text-slate-900">
+                      {dup.incomingBooking.patientName} • <span className="font-mono text-blue-700">{dup.incomingBooking.hn}</span>
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      แผนก: {dup.incomingBooking.department} | วันที่ใช้ยา: {formatDateToDMY(dup.incomingBooking.dateOfUse)}
+                    </p>
+                    <p className="text-[11px] text-slate-700">
+                      ยา: {dup.incomingBooking.medications.map((m) => `${m.drugName} x${m.quantity}`).join(', ') || '-'}
+                    </p>
+                    <p className="text-[10.5px] font-semibold text-amber-800">สถานะ Excel: {dup.incomingCompleteStatus}</p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => resolveAdminDuplicateCase(dup.id, 'discard')}
+                    className="px-3.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>ลบ/ข้ามรายการซ้ำนี้ (เก็บของเดิมไว้)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resolveAdminDuplicateCase(dup.id, 'import_new')}
+                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    <span>ยืนยันนำเข้าเป็นใบจองใหม่แยกกัน</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Confirmation Alert Modal BEFORE Removing In-File Duplicates */}
+      {showRemoveDupConfirm && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl border border-amber-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="p-5 bg-amber-50 border-b border-amber-100 flex items-center gap-3">
+              <div className="p-2 bg-amber-100 text-amber-700 rounded-lg">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-amber-950">
+                  แจ้งเตือนก่อนลบข้อมูลซ้ำ (Remove Duplicate Alert)
+                </h3>
+                <p className="text-[11px] text-amber-800">
+                  ตรวจพบแถวข้อมูลซ้ำกันในไฟล์ Excel จำนวน {inFileDuplicates.length} แถว
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-2.5 text-xs text-slate-600 leading-relaxed">
+              <p>
+                ระบบพบข้อมูลผู้ป่วย HN, วันที่ใช้ยา, รายการยา และสถานะที่ซ้ำกันภายในไฟล์ Excel ที่อัปโหลดเข้ามา:
+              </p>
+              <div className="max-h-32 overflow-y-auto bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1 font-mono text-[11px]">
+                {inFileDuplicates.map((d) => (
+                  <div key={d.rowKey} className="text-amber-800">
+                    Row #{d.rowNumber}: {d.hn} ({d.patientName}) — ซ้ำกับ Row #{d.inFileDuplicateOfRow}
+                  </div>
+                ))}
+              </div>
+              <p className="font-semibold text-slate-700">
+                ยืนยันลบเฉพาะแถวที่ซ้ำออก (คงแถวแรกไว้) โดยไม่กระทบข้อมูลเดิมในระบบใช่หรือไม่?
+              </p>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRemoveDupConfirm(false)}
+                className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={executeRemoveInFileDuplicates}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+              >
+                ยืนยันลบรายการซ้ำ ({inFileDuplicates.length} แถว)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

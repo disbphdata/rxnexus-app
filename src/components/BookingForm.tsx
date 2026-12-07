@@ -150,6 +150,12 @@ const PREDEFINED_DEPARTMENTS = [
     nameEN: 'Rehab',
     nameTH: 'Rehab (แผนกเวชศาสตร์ฟื้นฟู / กายภาพ)',
     relatedKeywords: ['rehab', 'rehabilitation', 'pt', 'physical therapy', 'เวชศาสตร์ฟื้นฟู', 'ฟื้นฟู', 'กายภาพ', 'กายภาพบำบัด', 'รีแฮบ']
+  },
+  {
+    value: 'Fertility',
+    nameEN: 'Fertility',
+    nameTH: 'Fertility (คลินิกเวชศาสตร์การเจริญพันธุ์)',
+    relatedKeywords: ['fertility', 'ivf', 'icsi', 'iui', 'infertility', 'มีบุตรยาก', 'เวชศาสตร์การเจริญพันธุ์', 'เจริญพันธุ์', 'คลินิกมีบุตรยาก', 'เด็กหลอดแก้ว']
   }
 ];
 
@@ -195,8 +201,8 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   });
 
   // Load existing data if edit mode
-  const isEdit = !!editId && editId !== 'NEW_BORROW_RETURN';
-  const existingRecord = (editId && editId !== 'NEW_BORROW_RETURN') ? bookings.find(b => b.id === editId) : null;
+  const isEdit = !!editId && editId !== 'NEW_BORROW_RETURN' && editId !== 'NEW_EXCEL_EDIT';
+  const existingRecord = (editId && editId !== 'NEW_BORROW_RETURN' && editId !== 'NEW_EXCEL_EDIT') ? bookings.find(b => b.id === editId) : null;
 
   // Initialize States
   const [mode, setMode] = useState<'General' | 'Oncology'>(existingRecord ? existingRecord.mode : 'General');
@@ -413,6 +419,81 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   const [borrowReturnMeta, setBorrowReturnMeta] = useState<{ originalBookingId: string; borrowIndex: number } | null>(null);
   const [borrowDrugSearchQuery, setBorrowDrugSearchQuery] = useState<string>('');
   const [isBorrowDropdownOpen, setIsBorrowDropdownOpen] = useState<boolean>(false);
+
+  const [excelImportMeta, setExcelImportMeta] = useState<{
+    rowKey: string;
+    hn: string;
+    patientName: string;
+    missingDrugs: string[];
+    normalizedStatus: 'On process' | 'Complete' | 'Purchase' | 'Medicine' | 'Cancle';
+    nurseName: string;
+    pharmacistName: string;
+  } | null>(null);
+
+  // Check for prefill action from clicking "Edit" on a missing-drug row in ExcelImportPanel
+  useEffect(() => {
+    const excelPrefillStr = localStorage.getItem('rxnexus_prefill_excel_row');
+    if (!excelPrefillStr) return;
+    try {
+      const data = JSON.parse(excelPrefillStr);
+      if (data.hn) setHn(data.hn);
+      if (data.patientName) setPatientName(data.patientName);
+      if (data.dateOfUse) setDateOfUse(data.dateOfUse);
+      if (data.bookingDate) setBookingDate(data.bookingDate);
+      if (data.department) {
+        const deptLower = String(data.department).trim().toLowerCase();
+        const matchedDept = PREDEFINED_DEPARTMENTS.find(
+          (d) =>
+            d.value.toLowerCase() === deptLower ||
+            d.nameEN.toLowerCase() === deptLower ||
+            d.nameTH.toLowerCase() === deptLower
+        );
+        setDepartment(matchedDept ? matchedDept.value : String(data.department).trim());
+      }
+      if (data.pharmacyLocation) setPharmacyLocation(data.pharmacyLocation);
+      if (data.priceType && ['employee', 'opd', 'ipd', 'it'].includes(data.priceType)) {
+        setPatientType(data.priceType);
+      }
+      if (data.doctor) setDoctor(data.doctor);
+      if (data.nurse) setNurse(data.nurse);
+      if (data.pharmacist) setPharmacist(data.pharmacist);
+      if (data.regimen) setRegimen(data.regimen);
+      if (data.note) setNote(data.note);
+      if (Array.isArray(data.matchedMedications) && data.matchedMedications.length > 0) {
+        setSelectedMeds(data.matchedMedications);
+      }
+      if (data.mode === 'Oncology' || data.mode === 'General') {
+        setMode(data.mode);
+      }
+      if (typeof data.quantity === 'number' && data.quantity > 0) {
+        setActiveQty(data.quantity);
+      }
+      const missingList: string[] = Array.isArray(data.missingDrugs) ? data.missingDrugs : [];
+      const firstSearch = missingList.find((x) => x && x !== '(ไม่ระบุชื่อยา)') || data.rawDrugText || '';
+      if (firstSearch) {
+        setDrugSearchQuery(firstSearch);
+      }
+      setExcelImportMeta({
+        rowKey: data.rowKey || '',
+        hn: data.hn || '',
+        patientName: data.patientName || '',
+        missingDrugs: missingList,
+        normalizedStatus: data.normalizedStatus || 'On process',
+        nurseName: data.nurse || 'ไม่ระบุ',
+        pharmacistName: data.pharmacist || 'Pharmacist'
+      });
+      spawnAlert(
+        language === 'TH'
+          ? `📝 โหลดข้อมูลผู้ป่วย ${data.patientName || ''} (HN: ${data.hn || ''}) จากไฟล์ Excel เข้าหน้าจองยาเรียบร้อย กรุณาเลือกรายการยาให้ถูกต้อง`
+          : `Loaded Excel row for ${data.patientName || ''} (${data.hn || ''}) into Booking Form.`,
+        'info'
+      );
+    } catch (err) {
+      console.error('Failed to parse Excel row prefill:', err);
+    } finally {
+      localStorage.removeItem('rxnexus_prefill_excel_row');
+    }
+  }, [editId]);
 
   // Check for prefill action from clicking "จองยาคืน HN" in DataTable
   useEffect(() => {
@@ -810,6 +891,48 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         setValidationError(result.error || 'System Sync Fail');
       }
     } else {
+      if (excelImportMeta) {
+        const nowIso = new Date().toISOString();
+        const phName = pharmacist.trim() || excelImportMeta.pharmacistName || 'Pharmacist';
+        const nrName = nurse.trim() || excelImportMeta.nurseName || 'ไม่ระบุ';
+        if (excelImportMeta.normalizedStatus === 'Complete') {
+          payload.staff.pharmacist = phName;
+          payload.pharmacistVerification = { status: 'Verified', verifiedBy: phName, verifiedAt: nowIso };
+          payload.clerkVerification = {
+            status: 'Ready-to-use',
+            orderedBy: 'แผนกคลังยา (Stock Room)',
+            orderedAt: nowIso,
+            verifiedBy: 'แผนกคลังยา (Stock Room)',
+            verifiedAt: nowIso
+          };
+        } else if (excelImportMeta.normalizedStatus === 'Purchase') {
+          payload.staff.pharmacist = phName;
+          payload.pharmacistVerification = { status: 'Verified', verifiedBy: phName, verifiedAt: nowIso };
+          payload.clerkVerification = {
+            status: 'Accepted',
+            orderedBy: 'แผนกคลังยา (Stock Room)',
+            orderedAt: nowIso,
+            verifiedBy: '',
+            verifiedAt: ''
+          };
+        } else if (excelImportMeta.normalizedStatus === 'Medicine') {
+          payload.staff.pharmacist = phName;
+          payload.pharmacistVerification = { status: 'Verified', verifiedBy: phName, verifiedAt: nowIso };
+          payload.clerkVerification = { status: 'Pending', verifiedBy: '', verifiedAt: '' };
+        } else if (excelImportMeta.normalizedStatus === 'Cancle') {
+          payload.cancelStatus = {
+            isRequested: true,
+            reason: 'ยกเลิกใช้',
+            requestedByName: nrName,
+            requestedAt: nowIso,
+            approved: true,
+            rejected: false,
+            reviewedBy: currentUser?.name || 'Admin',
+            reviewedAt: nowIso
+          };
+        }
+      }
+
       const result = await createBooking(payload);
       if (result.success) {
         setSuccessMsg(language === 'TH' ? 'บันทึกการจองยาสำเร็จ!' : 'Medical reservation ledger created!');
@@ -837,8 +960,34 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
             'borrow'
           );
         }
-        // Save the detailed response to show the Success window tab modal
-        setBookedReceipt(result.booking || { ...payload, id: `RXN-${Date.now()}` });
+
+        if (excelImportMeta) {
+          try {
+            const draftRaw = sessionStorage.getItem('rxnexus_excel_import_draft');
+            if (draftRaw) {
+              const draftParsed = JSON.parse(draftRaw);
+              if (Array.isArray(draftParsed?.rows)) {
+                const remaining = draftParsed.rows.filter((x: any) => x.rowKey !== excelImportMeta.rowKey);
+                if (remaining.length === 0) {
+                  sessionStorage.removeItem('rxnexus_excel_import_draft');
+                } else {
+                  sessionStorage.setItem(
+                    'rxnexus_excel_import_draft',
+                    JSON.stringify({ fileName: draftParsed.fileName || '', rows: remaining })
+                  );
+                }
+              }
+            }
+          } catch {
+            // Ignore storage errors
+          }
+          setExcelImportMeta(null);
+          if (onSuccess) onSuccess();
+        } else {
+          // Save the detailed response to show the Success window tab modal
+          setBookedReceipt(result.booking || { ...payload, id: `RXN-${Date.now()}` });
+        }
+
         // Clear forms
         setHn('');
         setPatientName('');
@@ -879,6 +1028,36 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* Excel Missing-Drug Edit Notice Banner */}
+      {excelImportMeta && (
+        <div className="bg-indigo-50 border-2 border-indigo-300 p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 text-indigo-950 animate-fade-in shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <span className="text-xl">📝</span>
+            <div className="space-y-0.5">
+              <p className="font-extrabold text-xs tracking-wide">
+                {language === 'TH'
+                  ? `แก้ไขข้อมูลจากไฟล์ Excel: ${excelImportMeta.patientName || '-'} (HN: ${excelImportMeta.hn || '-'}) • สถานะ: ${excelImportMeta.normalizedStatus}`
+                  : `Editing Excel Import Row: ${excelImportMeta.patientName || '-'} (${excelImportMeta.hn || '-'}) • Status: ${excelImportMeta.normalizedStatus}`}
+              </p>
+              <p className="text-[11px] text-rose-700 font-bold">
+                {language === 'TH'
+                  ? `รายการยาจาก Excel ที่ไม่พบในระบบ: ${excelImportMeta.missingDrugs.join(', ') || '-'} — กรุณาค้นหาและเลือกรายการยาที่ถูกต้องด้านล่างแล้วกดบันทึก`
+                  : `Unmatched Excel drug(s): ${excelImportMeta.missingDrugs.join(', ') || '-'} — please select the matching medication below and submit.`}
+              </p>
+            </div>
+          </div>
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-3 py-1.5 bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold cursor-pointer"
+            >
+              {language === 'TH' ? 'กลับหน้า Excel Import' : 'Back to Excel Import'}
+            </button>
+          )}
         </div>
       )}
 

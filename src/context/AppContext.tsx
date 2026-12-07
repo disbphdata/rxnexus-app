@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef } from 'react';
-import { User, Drug, Booking, SystemLog, OwingMedication, formatDateToDMY } from '../types';
+import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY } from '../types';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
 import { collection, doc, setDoc, getDocs, onSnapshot, query, orderBy, deleteDoc, updateDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
@@ -10,7 +10,7 @@ interface Alert {
   message: string;
   timestamp: string;
   read: boolean;
-  type: 'info' | 'success';
+  type: 'info' | 'success' | 'warning' | 'error';
   bookingId?: string;
   hn?: string;
   category?: 'owing' | 'borrow' | 'general';
@@ -63,11 +63,16 @@ interface AppContextType {
   toggleOwingResolved: (owingId: string, resolved: boolean) => Promise<void>;
   toggleMedicineOwing: (booking: Booking, targetMed: any, makeOwing: boolean) => Promise<void>;
   clearAlerts: () => void;
-  spawnAlert: (message: string, type?: 'info' | 'success', bookingId?: string, hn?: string, category?: 'owing' | 'borrow' | 'general') => void;
+  spawnAlert: (message: string, type?: 'info' | 'success' | 'warning' | 'error', bookingId?: string, hn?: string, category?: 'owing' | 'borrow' | 'general') => void;
   selectedPharmacyLocation: string;
   setSelectedPharmacyLocation: (loc: string) => void;
   soundEnabled: boolean;
   setSoundEnabled: (v: boolean) => void;
+  adminDuplicateCases: DuplicateBookingCase[];
+  addAdminDuplicateCases: (cases: DuplicateBookingCase[]) => void;
+  resolveAdminDuplicateCase: (caseId: string, action: 'discard' | 'import_new') => Promise<{ success: boolean; error?: string }>;
+  clearAdminDuplicateCases: () => void;
+  importBookingsFromExcel: (items: Array<Omit<Booking, 'id' | 'createdAt'>>) => Promise<{ success: boolean; importedCount: number; error?: string }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -99,6 +104,21 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     localStorage.setItem('rxnexus_lang', lang);
   };
   const [selectedPharmacyLocation, setSelectedPharmacyLocation] = useState<string>('All');
+  const [adminDuplicateCases, setAdminDuplicateCases] = useState<DuplicateBookingCase[]>(() => {
+    try {
+      const saved = localStorage.getItem('rxnexus_admin_duplicate_cases');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('rxnexus_admin_duplicate_cases', JSON.stringify(adminDuplicateCases));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [adminDuplicateCases]);
   const prevVerificationStatusRef = useRef<Record<string, string>>({});
   const prevClerkStatusRef = useRef<Record<string, string>>({});
   const prevRolloverTimeRef = useRef<Record<string, string>>({});
@@ -147,7 +167,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   // Trigger system alert sound or local alerts on content updates
   const spawnAlert = (
     message: string,
-    type: 'info' | 'success' = 'info',
+    type: 'info' | 'success' | 'warning' | 'error' = 'info',
     bookingId?: string,
     hn?: string,
     category: 'owing' | 'borrow' | 'general' = 'general'
@@ -731,16 +751,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           creatorId: currentUser?.id || 'system',
           creatorName: currentUser?.name || 'Staff Member'
         },
-        pharmacistVerification: {
+        pharmacistVerification: b.pharmacistVerification || {
           status: 'Pending',
           verifiedBy: '',
           verifiedAt: ''
         },
-        clerkVerification: {
+        clerkVerification: b.clerkVerification || {
           status: 'Pending',
           verifiedBy: '',
           verifiedAt: ''
         },
+        ...(b.cancelStatus ? { cancelStatus: b.cancelStatus } : {}),
         borrowInfo: b.borrowInfo || [],
         createdAt: new Date().toISOString()
       };
@@ -805,6 +826,154 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const importBookingsFromExcel = async (
+    items: Array<Omit<Booking, 'id' | 'createdAt'>>
+  ): Promise<{ success: boolean; importedCount: number; error?: string }> => {
+    if (currentUser?.role !== 'Admin') {
+      return { success: false, importedCount: 0, error: 'Unauthorized: Admin role required' };
+    }
+    if (!items || items.length === 0) {
+      return { success: false, importedCount: 0, error: 'No items to import' };
+    }
+
+    setLoading(true);
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const todayStr = today.replace(/-/g, '');
+      const todayPrefix = `RXN-${todayStr}-`;
+
+      let maxSeq = 0;
+      const usedIds = new Set(bookings.map((x) => x.id));
+      bookings.forEach((x) => {
+        if (x.id && x.id.startsWith(todayPrefix)) {
+          const parts = x.id.split('-');
+          if (parts.length >= 3) {
+            const seq = parseInt(parts[2], 10);
+            if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
+          }
+        }
+      });
+
+      let nextSeq = maxSeq + 1;
+      let importedCount = 0;
+      const nowIso = new Date().toISOString();
+
+      for (const item of items) {
+        let bookingId = `RXN-${todayStr}-${String(nextSeq).padStart(3, '0')}`;
+        while (usedIds.has(bookingId)) {
+          nextSeq++;
+          bookingId = `RXN-${todayStr}-${String(nextSeq).padStart(3, '0')}`;
+        }
+        usedIds.add(bookingId);
+        nextSeq++;
+
+        const newBooking: Booking = {
+          id: bookingId,
+          bookingDate: String(item.bookingDate || today).slice(0, 32),
+          hn: String(item.hn || '').slice(0, 32),
+          patientName: String(item.patientName || '').slice(0, 256),
+          dateOfUse: String(item.dateOfUse || today).slice(0, 32),
+          department: item.department || 'General Outpatient',
+          pharmacyLocation: item.pharmacyLocation || '',
+          mode: item.mode === 'Oncology' ? 'Oncology' : 'General',
+          medications: item.medications || [],
+          totalAmount: Number(item.totalAmount) || 0,
+          prescriptionImage: item.prescriptionImage || '',
+          regimen: item.regimen || '',
+          note: item.note || '',
+          staff: {
+            doctor: item.staff?.doctor || '',
+            nurse: item.staff?.nurse || 'ไม่ระบุ',
+            pharmacist: item.staff?.pharmacist || '',
+            creatorId: currentUser?.id || 'admin',
+            creatorName: currentUser?.name || 'Admin'
+          },
+          pharmacistVerification: item.pharmacistVerification || {
+            status: 'Pending',
+            verifiedBy: '',
+            verifiedAt: ''
+          },
+          clerkVerification: item.clerkVerification || {
+            status: 'Pending',
+            verifiedBy: '',
+            verifiedAt: ''
+          },
+          ...(item.cancelStatus ? { cancelStatus: item.cancelStatus } : {}),
+          createdAt: nowIso
+        };
+
+        await setDoc(doc(db, 'bookings', bookingId), newBooking);
+        importedCount++;
+      }
+
+      const logId = 'log-' + Date.now();
+      const newLog: SystemLog = {
+        id: logId,
+        timestamp: nowIso,
+        userId: currentUser?.id || 'admin',
+        userName: currentUser?.name || 'Admin',
+        userRole: 'Admin',
+        action: 'Excel Batch Import',
+        details: `Admin imported ${importedCount} historical/batch booking record(s) from Excel without overwriting existing records.`
+      };
+      await setDoc(doc(db, 'logs', logId), newLog);
+
+      spawnAlert(
+        language === 'TH'
+          ? `นำเข้าข้อมูลจาก Excel สำเร็จจำนวน ${importedCount} รายการ (ข้อมูลเดิมในระบบปลอดภัย 100%)`
+          : `Successfully imported ${importedCount} booking(s) from Excel!`,
+        'success'
+      );
+
+      return { success: true, importedCount };
+    } catch (e: any) {
+      handleFirestoreError(e, OperationType.CREATE, 'bookings');
+      return { success: false, importedCount: 0, error: e.message || 'Excel import error' };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const addAdminDuplicateCases = (cases: DuplicateBookingCase[]) => {
+    if (currentUser?.role !== 'Admin' || cases.length === 0) return;
+    setAdminDuplicateCases((prev) => [...cases, ...prev]);
+  };
+
+  const resolveAdminDuplicateCase = async (
+    caseId: string,
+    action: 'discard' | 'import_new'
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (currentUser?.role !== 'Admin') {
+      return { success: false, error: 'Admin role required' };
+    }
+    const target = adminDuplicateCases.find((c) => c.id === caseId);
+    if (!target) {
+      return { success: false, error: 'Duplicate case not found' };
+    }
+
+    if (action === 'import_new') {
+      const res = await importBookingsFromExcel([target.incomingBooking]);
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+    } else {
+      spawnAlert(
+        language === 'TH'
+          ? `ลบ/ข้ามรายการซ้ำของ ${target.incomingBooking.patientName} (HN: ${target.incomingBooking.hn}) แล้ว — ข้อมูลเดิมในระบบไม่ได้รับผลกระทบ`
+          : `Removed duplicate case for ${target.incomingBooking.patientName} (${target.incomingBooking.hn}). Existing record preserved.`,
+        'info'
+      );
+    }
+
+    setAdminDuplicateCases((prev) => prev.filter((c) => c.id !== caseId));
+    return { success: true };
+  };
+
+  const clearAdminDuplicateCases = () => {
+    if (currentUser?.role !== 'Admin') return;
+    setAdminDuplicateCases([]);
   };
 
   const updateBooking = async (id: string, b: Partial<Booking>) => {
@@ -2172,7 +2341,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         selectedPharmacyLocation,
         setSelectedPharmacyLocation,
         soundEnabled,
-        setSoundEnabled: handleSetSoundEnabled
+        setSoundEnabled: handleSetSoundEnabled,
+        adminDuplicateCases: currentUser?.role === 'Admin' ? adminDuplicateCases : [],
+        addAdminDuplicateCases,
+        resolveAdminDuplicateCase,
+        clearAdminDuplicateCases,
+        importBookingsFromExcel
       }}
     >
       {children}

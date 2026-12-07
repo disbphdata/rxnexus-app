@@ -32,6 +32,8 @@ interface DataTableProps {
   initialSearchQuery?: string;
   searchResetTabNonce?: number;
   onSyncSearchQuery?: (query: string) => void;
+  pendingCalendarAction?: { bookingId: string; mode: 'pharmacist' | 'stock'; nonce: number } | null;
+  onOpenDuplicateReview?: () => void;
 }
 
 export default function DataTable({
@@ -39,7 +41,9 @@ export default function DataTable({
   onPrintClick,
   initialSearchQuery = '',
   searchResetTabNonce = 0,
-  onSyncSearchQuery
+  onSyncSearchQuery,
+  pendingCalendarAction,
+  onOpenDuplicateReview
 }: DataTableProps) {
   const {
     currentUser,
@@ -57,7 +61,8 @@ export default function DataTable({
     deleteBooking,
     updateBooking,
     loading,
-    spawnAlert
+    spawnAlert,
+    adminDuplicateCases
   } = useApp();
 
   const t = i18n[language];
@@ -247,6 +252,68 @@ export default function DataTable({
       setActiveTab('All');
     }
   }, [searchResetTabNonce]);
+
+  const lastHandledCalNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingCalendarAction || pendingCalendarAction.nonce === lastHandledCalNonceRef.current) return;
+    const target = bookings.find((b) => b.id === pendingCalendarAction.bookingId);
+    if (!target) return;
+
+    lastHandledCalNonceRef.current = pendingCalendarAction.nonce;
+    const phDone = target.pharmacistVerification?.status === 'Verified';
+    const clerkDone = target.clerkVerification?.status === 'Ready-to-use';
+
+    if (pendingCalendarAction.mode === 'pharmacist') {
+      if (!phDone || target.pharmacistVerification?.status === 'Rejected') {
+        setActiveVerifyingBooking(target);
+        setVerifyingLocation(target.pharmacyLocation || '');
+        setVerifyingPharmacistName(target.staff?.pharmacist || currentUser?.name || '');
+        setIsRejectingMode(false);
+      } else {
+        spawnAlert(
+          language === 'TH'
+            ? `รายการของ ${target.patientName} (HN: ${target.hn}) ได้รับการ Verify Rx แล้ว`
+            : `${target.patientName} (HN: ${target.hn}) is already Verified.`,
+          'info',
+          target.id,
+          target.hn
+        );
+      }
+    } else if (pendingCalendarAction.mode === 'stock') {
+      if (target.cancelStatus?.approved) {
+        spawnAlert(
+          language === 'TH'
+            ? `รายการของ ${target.patientName} (HN: ${target.hn}) ถูกยกเลิกแล้ว`
+            : `Order for ${target.patientName} (${target.hn}) was cancelled.`,
+          'info',
+          target.id,
+          target.hn
+        );
+      } else if (!phDone) {
+        spawnAlert(
+          language === 'TH'
+            ? `รายการของ ${target.patientName} (HN: ${target.hn}) รอเภสัชกร Verify Rx ก่อน จึงจะยืนยันสั่งซื้อได้`
+            : `${target.patientName} (${target.hn}) is awaiting Pharmacist Verify before stock ordering.`,
+          'info',
+          target.id,
+          target.hn
+        );
+      } else if (!clerkDone) {
+        setConfirmingClerkBooking(target);
+        setClerkOperatorName(currentUser?.name || '');
+        setClerkActionNote('');
+      } else {
+        spawnAlert(
+          language === 'TH'
+            ? `รายการของ ${target.patientName} (HN: ${target.hn}) ยืนยันรับของเข้าคลังเรียบร้อยแล้ว (2/2)`
+            : `${target.patientName} (${target.hn}) stock arrival already confirmed (2/2).`,
+          'success',
+          target.id,
+          target.hn
+        );
+      }
+    }
+  }, [pendingCalendarAction, bookings, currentUser?.name, language]);
 
   // Counts
   const rejectedCount = bookings.filter((b) => b.pharmacistVerification?.status === 'Rejected').length;
@@ -536,10 +603,24 @@ export default function DataTable({
       ) : (
         /* Main Ledger Table - Visible when Hold active tab is NOT selected */
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center gap-3 flex-wrap">
           <h3 className="font-bold text-sm text-slate-700 font-sans uppercase tracking-tight">
             {t.tableTitle} ({filteredBookings.length})
           </h3>
+          {currentUser?.role === 'Admin' && adminDuplicateCases.length > 0 && onOpenDuplicateReview && (
+            <button
+              type="button"
+              onClick={onOpenDuplicateReview}
+              className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-3xs animate-pulse"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>
+                {language === 'TH'
+                  ? `พบข้อมูลนำเข้าซ้ำรอ Admin Review (${adminDuplicateCases.length} เคส)`
+                  : `Admin Duplicate Review Pending (${adminDuplicateCases.length})`}
+              </span>
+            </button>
+          )}
         </div>
 
         {filteredBookings.length === 0 ? (

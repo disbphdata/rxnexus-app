@@ -4,7 +4,11 @@ import { i18n } from '../lib/i18n';
 import { Booking, formatDateToDMY } from '../types';
 import { ChevronLeft, ChevronRight, HelpCircle, Check, Clock, Loader, Calendar as CalIcon, Pill, Activity, Layers, Syringe } from 'lucide-react';
 
-export default function QueueCalendar() {
+interface QueueCalendarProps {
+  onNavigateToDashboardAction?: (booking: Booking, actionMode: 'pharmacist' | 'stock') => void;
+}
+
+export default function QueueCalendar({ onNavigateToDashboardAction }: QueueCalendarProps) {
   const { bookings, drugs, language, currentUser, deleteBooking } = useApp();
   const t = i18n[language];
 
@@ -333,9 +337,25 @@ export default function QueueCalendar() {
                       <div
                         id={`calendar-event-${b.id}`}
                         key={b.id}
-                        onClick={() => setSelectedBooking(b)}
+                        onClick={() => {
+                          if (onNavigateToDashboardAction && currentUser?.role === 'Pharmacist') {
+                            onNavigateToDashboardAction(b, 'pharmacist');
+                            return;
+                          }
+                          if (onNavigateToDashboardAction && currentUser?.role === 'Pharmacy Stock Clerk') {
+                            onNavigateToDashboardAction(b, 'stock');
+                            return;
+                          }
+                          setSelectedBooking(b);
+                        }}
                         className={`p-0.5 md:p-1 rounded md:border text-[8px] md:text-[10px] font-semibold truncate cursor-pointer transition-all hover:scale-[1.02] flex items-center md:justify-between ${bgClass}`}
-                        title={b.patientName}
+                        title={
+                          currentUser?.role === 'Pharmacist'
+                            ? `${b.patientName} (${b.hn}) — ${language === 'TH' ? 'คลิกเพื่อเด้งไป Verify Rx ที่ Dashboard' : 'Click to Verify Rx in Dashboard'}`
+                            : currentUser?.role === 'Pharmacy Stock Clerk'
+                            ? `${b.patientName} (${b.hn}) — ${language === 'TH' ? 'คลิกเพื่อเด้งไปยืนยันสั่งซื้อ/รับของที่ Dashboard' : 'Click to Confirm Order/Arrival in Dashboard'}`
+                            : b.patientName
+                        }
                       >
                         <span className="truncate flex-1">
                           {isHeld ? (

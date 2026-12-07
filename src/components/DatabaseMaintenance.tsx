@@ -11,8 +11,13 @@ import {
   deletePrescriptionFromStorage
 } from '../utils/prescriptionStorage';
 import { compressImage } from '../utils/imageCompressor';
+import ExcelImportPanel from './ExcelImportPanel';
 
-export default function DatabaseMaintenance() {
+interface DatabaseMaintenanceProps {
+  onEditInBookingForm?: () => void;
+}
+
+export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMaintenanceProps) {
   const { bookings, language, spawnAlert, currentUser } = useApp();
   const [isProcessing, setIsProcessing] = useState(false);
 
@@ -429,6 +434,8 @@ export default function DatabaseMaintenance() {
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
+      {currentUser?.role === 'Admin' && <ExcelImportPanel onEditInBookingForm={onEditInBookingForm} />}
+
       <div className="bg-white p-6 md:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
         <div className="flex items-center gap-4">
           <div className="p-3 bg-red-50 text-red-600 rounded-xl">

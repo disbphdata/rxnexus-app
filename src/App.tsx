@@ -55,7 +55,8 @@ function DashboardLayout() {
     users,
     fetchUsers,
     soundEnabled,
-    setSoundEnabled
+    setSoundEnabled,
+    adminDuplicateCases
   } = useApp();
 
   useEffect(() => {
@@ -100,6 +101,11 @@ function DashboardLayout() {
 
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
   const [searchResetTabNonce, setSearchResetTabNonce] = useState(0);
+  const [pendingCalendarAction, setPendingCalendarAction] = useState<{
+    bookingId: string;
+    mode: 'pharmacist' | 'stock';
+    nonce: number;
+  } | null>(null);
 
   // Booking parameter state for Editing sequence
   const [editingBookingId, setEditingBookingId] = useState<string | undefined>(undefined);
@@ -146,6 +152,24 @@ function DashboardLayout() {
   const triggerEdit = useCallback((id: string) => {
     setEditingBookingId(id);
     setActiveTab('booking');
+  }, []);
+
+  // Handle opening BookingForm pre-filled from an Excel row with missing drugs
+  const triggerExcelRowEdit = useCallback(() => {
+    setEditingBookingId('NEW_EXCEL_EDIT');
+    setActiveTab('booking');
+  }, []);
+
+  // Handle Calendar -> Dashboard direct jump for Pharmacist (Verify Rx) & Stock Clerk (Order/Receive)
+  const handleNavigateFromCalendar = useCallback((booking: Booking, actionMode: 'pharmacist' | 'stock') => {
+    setGlobalSearchQuery(booking.hn || booking.patientName);
+    setSearchResetTabNonce((n) => n + 1);
+    setPendingCalendarAction({
+      bookingId: booking.id,
+      mode: actionMode,
+      nonce: Date.now()
+    });
+    setActiveTab('dashboard');
   }, []);
 
   // Handle print slip sequence
@@ -492,14 +516,21 @@ function DashboardLayout() {
 
                   <button
                     onClick={() => setActiveTab('maintenance')}
-                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                       activeTab === 'maintenance'
                         ? 'bg-blue-50 text-blue-700'
                         : 'text-slate-600 hover:bg-slate-50'
                     }`}
                   >
-                    <Database className="w-4 h-4 shrink-0" />
-                    {language === 'TH' ? 'จัดการฐานข้อมูล' : 'Data Maintenance'}
+                    <div className="flex items-center gap-3">
+                      <Database className="w-4 h-4 shrink-0" />
+                      <span>{language === 'TH' ? 'จัดการฐานข้อมูล' : 'Data Maintenance'}</span>
+                    </div>
+                    {adminDuplicateCases.length > 0 && (
+                      <span className="bg-amber-500 text-white text-[10px] font-black font-mono px-1.5 py-0.5 rounded-full">
+                        {adminDuplicateCases.length}
+                      </span>
+                    )}
                   </button>
                 </>
               )}
@@ -622,6 +653,8 @@ function DashboardLayout() {
               initialSearchQuery={globalSearchQuery}
               searchResetTabNonce={searchResetTabNonce}
               onSyncSearchQuery={setGlobalSearchQuery}
+              pendingCalendarAction={pendingCalendarAction}
+              onOpenDuplicateReview={() => setActiveTab('maintenance')}
             />
           )}
 
@@ -637,15 +670,18 @@ function DashboardLayout() {
                 key={editingBookingId || 'new'}
                 editId={editingBookingId}
                 onSuccess={() => {
-                  setTimeout(() => setActiveTab('dashboard'), 1500);
+                  const targetTab = editingBookingId === 'NEW_EXCEL_EDIT' ? 'maintenance' : 'dashboard';
+                  setTimeout(() => setActiveTab(targetTab), 1200);
                 }}
-                onCancel={() => setActiveTab('dashboard')}
+                onCancel={() => {
+                  setActiveTab(editingBookingId === 'NEW_EXCEL_EDIT' ? 'maintenance' : 'dashboard');
+                }}
               />
             </div>
           )}
 
           {activeTab === 'calendar' && (
-            <QueueCalendar />
+            <QueueCalendar onNavigateToDashboardAction={handleNavigateFromCalendar} />
           )}
 
           {activeTab === 'stocks' && (
@@ -680,7 +716,7 @@ function DashboardLayout() {
           )}
 
           {activeTab === 'maintenance' && currentUser?.role === 'Admin' && (
-            <DatabaseMaintenance />
+            <DatabaseMaintenance onEditInBookingForm={triggerExcelRowEdit} />
           )}
 
           {activeTab === 'guide' && (

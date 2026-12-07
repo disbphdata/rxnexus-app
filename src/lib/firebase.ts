@@ -1,11 +1,36 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  doc,
+  getDocFromServer,
+  type Firestore
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+
+function createFirestoreInstance(): Firestore {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          ignoreUndefinedProperties: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -57,17 +82,25 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 }
 
 // Validate connection on startup as mandated by the Firebase skill guidelines
-async function testConnection() {
+async function testConnection(retryCount = 0) {
   try {
     await getDocFromServer(doc(db, 'test_connection', 'ping'));
     console.log('[Firebase] Connection validation passed successfully.');
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const isOfflineErr =
+      msg.includes('the client is offline') || msg.includes('unavailable');
+    if (isOfflineErr) {
+      if (retryCount < 1) {
+        setTimeout(() => {
+          void testConnection(retryCount + 1);
+        }, 1500);
+        return;
+      }
       console.error('[Firebase] Please check your Firebase configuration or internet connection.');
     } else {
       console.log('[Firebase] Connection validated (Firestore database responded).');
     }
   }
 }
-testConnection();
-
+void testConnection();
