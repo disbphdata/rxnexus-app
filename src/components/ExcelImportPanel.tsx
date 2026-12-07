@@ -79,50 +79,113 @@ function formatHNAutoDash(rawVal: unknown): { formatted: string; digits: string 
   return { formatted, digits };
 }
 
+function formatDateToDDMMYYYY(dateStr: string): string {
+  if (!dateStr) return '-';
+  const parts = dateStr.split('-');
+  if (parts.length === 3 && parts[0].length === 4) {
+    const [year, month, day] = parts;
+    return `${day.padStart(2, '0')}/${month.padStart(2, '0')}/${year}`;
+  }
+  return dateStr;
+}
+
+const THAI_MONTH_MAP: Record<string, number> = {
+  'ม.ค.': 1, 'มค': 1, 'มกราคม': 1,
+  'ก.พ.': 2, 'กพ': 2, 'กุมภาพันธ์': 2,
+  'มี.ค.': 3, 'มีค': 3, 'มีนาคม': 3,
+  'เม.ย.': 4, 'เมย': 4, 'เมษายน': 4,
+  'พ.ค.': 5, 'พค': 5, 'พฤษภาคม': 5,
+  'มิ.ย.': 6, 'มิย': 6, 'มิถุนายน': 6,
+  'ก.ค.': 7, 'กค': 7, 'กรกฎาคม': 7,
+  'ส.ค.': 8, 'สค': 8, 'สิงหาคม': 8,
+  'ก.ย.': 9, 'กย': 9, 'กันยายน': 9,
+  'ต.ค.': 10, 'ตค': 10, 'ตุลาคม': 10,
+  'พ.ย.': 11, 'พย': 11, 'พฤศจิกายน': 11,
+  'ธ.ค.': 12, 'ธค': 12, 'ธันวาคม': 12
+};
+
+function normalizeTwoOrFourDigitYear(rawYear: number): number {
+  if (rawYear < 100) {
+    return rawYear >= 55 ? 2500 + rawYear - 543 : 2000 + rawYear;
+  }
+  return rawYear > 2400 ? rawYear - 543 : rawYear;
+}
+
+function buildIsoIfValid(year: number, month: number, day: number): string | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 1900 || year > 2200) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 function parseExcelDate(rawVal: unknown, fallbackIsoDate: string): string {
   if (rawVal === null || rawVal === undefined || rawVal === '') return fallbackIsoDate;
 
   if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
-    let y = rawVal.getFullYear();
-    if (y > 2400) y -= 543;
-    const m = String(rawVal.getMonth() + 1).padStart(2, '0');
-    const d = String(rawVal.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    const adjusted = new Date(rawVal.getTime() + 12 * 60 * 60 * 1000);
+    const y = normalizeTwoOrFourDigitYear(adjusted.getUTCFullYear());
+    return buildIsoIfValid(y, adjusted.getUTCMonth() + 1, adjusted.getUTCDate()) || fallbackIsoDate;
   }
 
-  if (typeof rawVal === 'number' && rawVal > 20000 && rawVal < 80000) {
-    const parsed = XLSX.SSF.parse_date_code(rawVal);
+  if (typeof rawVal === 'number' && rawVal > 20000 && rawVal < 400000) {
+    const parsed = XLSX.SSF.parse_date_code(Math.floor(rawVal));
     if (parsed && parsed.y && parsed.m && parsed.d) {
-      let y = parsed.y;
-      if (y > 2400) y -= 543;
-      return `${y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+      const y = normalizeTwoOrFourDigitYear(parsed.y);
+      return buildIsoIfValid(y, parsed.m, parsed.d) || fallbackIsoDate;
     }
   }
 
   const str = String(rawVal).trim();
   if (!str) return fallbackIsoDate;
 
-  // YYYY-MM-DD or YYYY/MM/DD
-  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (isoMatch) {
-    let y = parseInt(isoMatch[1], 10);
-    if (y > 2400) y -= 543;
-    return `${y}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  // Numeric serial passed as string
+  if (/^\d{5,6}(\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    if (num > 20000 && num < 400000) {
+      const parsed = XLSX.SSF.parse_date_code(Math.floor(num));
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        const y = normalizeTwoOrFourDigitYear(parsed.y);
+        return buildIsoIfValid(y, parsed.m, parsed.d) || fallbackIsoDate;
+      }
+    }
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY
-  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY or DD/MM/YY
+  const dmyMatch = str.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:\s.*)?$/);
   if (dmyMatch) {
-    let y = parseInt(dmyMatch[3], 10);
-    if (y > 2400) y -= 543;
-    return `${y}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    const d = parseInt(dmyMatch[1], 10);
+    const m = parseInt(dmyMatch[2], 10);
+    const y = normalizeTwoOrFourDigitYear(parseInt(dmyMatch[3], 10));
+    const iso = buildIsoIfValid(y, m, d);
+    if (iso) return iso;
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = str.match(/^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    const y = normalizeTwoOrFourDigitYear(parseInt(isoMatch[1], 10));
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    const iso = buildIsoIfValid(y, m, d);
+    if (iso) return iso;
+  }
+
+  // Thai month string e.g. "7 ธ.ค. 2569" or "07 ธ.ค. 69"
+  const thaiMatch = str.match(/^(\d{1,2})\s+([^\s\d]+)\s+(\d{2,4})/);
+  if (thaiMatch) {
+    const d = parseInt(thaiMatch[1], 10);
+    const m = THAI_MONTH_MAP[thaiMatch[2].trim()];
+    const y = normalizeTwoOrFourDigitYear(parseInt(thaiMatch[3], 10));
+    if (m) {
+      const iso = buildIsoIfValid(y, m, d);
+      if (iso) return iso;
+    }
   }
 
   const d = new Date(str);
   if (!isNaN(d.getTime())) {
-    let y = d.getFullYear();
-    if (y > 2400) y -= 543;
-    return `${y}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const y = normalizeTwoOrFourDigitYear(d.getFullYear());
+    return buildIsoIfValid(y, d.getMonth() + 1, d.getDate()) || fallbackIsoDate;
   }
 
   return fallbackIsoDate;
@@ -462,11 +525,12 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
   };
 
   const handleDownloadTemplate = () => {
+    const todayDDMMYYYY = formatDateToDDMMYYYY(new Date().toISOString().split('T')[0]);
     const sampleData = [
       {
         HN: '0213000249',
         'Patient Name': 'นาย ทดสอบ ระบบ',
-        'Date of Use': new Date().toISOString().split('T')[0],
+        'Date of Use': todayDDMMYYYY,
         Department: 'Fertility',
         'Pharmacy Location': 'Phar IV',
         'Drug Name': drugs[0]?.name || 'Paclitaxel 100mg',
@@ -482,7 +546,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
       {
         HN: '02-14-000888',
         'Patient Name': 'นาง ตัวอย่าง ครบถ้วน',
-        'Date of Use': new Date().toISOString().split('T')[0],
+        'Date of Use': todayDDMMYYYY,
         Department: 'Oncology',
         'Pharmacy Location': 'Phar IV',
         'Drug Name': drugs[1]?.name || drugs[0]?.name || 'Docetaxel 80mg',
@@ -512,21 +576,29 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
 
     try {
       const arrayBuf = await file.arrayBuffer();
-      const workbook = XLSX.read(arrayBuf, { type: 'array', cellDates: true });
+      const workbook = XLSX.read(arrayBuf, { type: 'array', cellDates: false });
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
         spawnAlert('ไม่พบข้อมูล Sheet ในไฟล์ Excel', 'error');
         return;
       }
 
-      const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheetName], {
-        defval: ''
+      const rawArrays = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheetName], {
+        header: 1,
+        defval: '',
+        raw: true
       });
 
-      if (rawJson.length === 0) {
+      if (rawArrays.length <= 1) {
         spawnAlert('ไฟล์ Excel ว่างเปล่า ไม่มีแถวข้อมูล', 'warning');
         return;
       }
+
+      const headerRow = rawArrays[0] || [];
+      const headers = headerRow.map((h, colIdx) => {
+        const txt = String(h ?? '').trim();
+        return txt || `__EMPTY_${colIdx}`;
+      });
 
       const todayIso = new Date().toISOString().split('T')[0];
       const seenInFileSignatures = new Map<string, number>();
@@ -535,8 +607,13 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
       let inFileDupCount = 0;
       let dbDupCount = 0;
 
-      rawJson.forEach((rawRow, idx) => {
+      rawArrays.slice(1).forEach((rowArr, idx) => {
         const rowNumber = idx + 2; // Excel row number (header = row 1)
+        const rawRow: Record<string, unknown> = {};
+        headers.forEach((h, colIdx) => {
+          rawRow[h] = rowArr[colIdx] ?? '';
+        });
+
         const rawHn = findColumnValue(rawRow, ['hn', 'hospitalnumber', 'เลขhn', 'รหัสผู้ป่วย', 'รหัสคนไข้']);
         const rawPatientNameInput = String(
           findColumnValue(rawRow, ['patientname', 'name', 'ชื่อผู้ป่วย', 'ชื่อคนไข้', 'ชื่อนามสกุล', 'ชื่อสกุล', 'ชื่อ']) || ''
@@ -560,10 +637,13 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         const trustedFromFirebase = Boolean(firebaseTrustedName);
         const resolvedHn = existingByHn?.hn || hnFormatted;
 
-        const dateOfUse = parseExcelDate(
-          findColumnValue(rawRow, ['dateofuse', 'usedate', 'วันที่ใช้ยา', 'วันที่สั่งใช้ยา', 'วันใช้ยา', 'วันที่นัด', 'date']),
-          todayIso
-        );
+        // Always extract Date of Use directly from Column C (index 2) first
+        const colCValue = rowArr[2];
+        const dateOfUseRaw =
+          colCValue !== undefined && colCValue !== null && String(colCValue).trim() !== ''
+            ? colCValue
+            : findColumnValue(rawRow, ['dateofuse', 'usedate', 'วันที่ใช้ยา', 'วันที่สั่งใช้ยา', 'วันใช้ยา', 'วันที่นัด']);
+        const dateOfUse = parseExcelDate(dateOfUseRaw, todayIso);
         const bookingDate = parseExcelDate(
           findColumnValue(rawRow, ['bookingdate', 'วันที่จอง', 'วันที่บันทึก']),
           todayIso
@@ -697,7 +777,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
             });
             const existingMatch = overlappingMatch || sameDateCandidates[0];
             matchedExistingBooking = existingMatch;
-            duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลใน Firebase (${existingMatch.id}) — ยึดข้อมูลจาก Firebase (HN ${existingMatch.hn} วันที่ ${formatDateToDMY(existingMatch.dateOfUse)})`;
+            duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลใน Firebase (${existingMatch.id}) — ยึดข้อมูลจาก Firebase (HN ${existingMatch.hn} วันที่ ${formatDateToDDMMYYYY(existingMatch.dateOfUse)})`;
             dbDupCount++;
           }
         }
@@ -1032,7 +1112,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                   <th className="p-2.5">Row</th>
                   <th className="p-2.5">HN (Auto-Dash)</th>
                   <th className="p-2.5">ผู้ป่วย / แผนก</th>
-                  <th className="p-2.5">วันที่ใช้ยา</th>
+                  <th className="p-2.5">วันที่ใช้ยา (DD/MM/YYYY)</th>
                   <th className="p-2.5">รายการยา</th>
                   <th className="p-2.5">ผู้จอง</th>
                   <th className="p-2.5">สถานะ (Complete)</th>
@@ -1064,7 +1144,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                       )}
                       <span className="text-[10px] text-slate-500 block">{r.department} {r.pharmacyLocation ? `• ${r.pharmacyLocation}` : ''}</span>
                     </td>
-                    <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatDateToDMY(r.dateOfUse)}</td>
+                    <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatDateToDDMMYYYY(r.dateOfUse)}</td>
                     <td className="p-2.5 max-w-[240px]">
                       {r.matchedMedications.length > 0 && (
                         <div className="space-y-0.5">
