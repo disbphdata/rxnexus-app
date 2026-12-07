@@ -277,7 +277,7 @@ export default function RoleInstructionTab() {
                 <li>หน้า Dashboard แยกแท็บ <strong>รายการจองยาทั่วไป</strong> และ <strong>Oncology</strong> ชัดเจน (ป้ายสีแดง <strong>รอตรวจสอบ</strong>)</li>
                 <li>กดปุ่ม <strong>Verify Rx</strong> (หรือ <strong>Re-verify Rx</strong> หลังผู้จองแก้ส่งกลับมา)</li>
                 <li>หมุนลูกกลิ้งเมาส์ <strong>(Mouse Scroll Zoom)</strong> บนรูปใบสั่งยาเพื่อซูมดูรายละเอียดและขนาดยา</li>
-                <li>เลือก <strong>ห้องยาจ่ายจริง</strong> (Phar IV / A1 / E3 / E6 / D) และตรวจชื่อเภสัชกรผู้ทวนสอบ</li>
+                <li>เลือก <strong>ห้องยาจ่ายจริง</strong> (Phar IV / A1 / E3 / E6 / D / JTHPhar) และตรวจชื่อเภสัชกรผู้ทวนสอบ</li>
               </ul>
             </div>
 
@@ -300,7 +300,7 @@ export default function RoleInstructionTab() {
               </h4>
               <ul className="text-xs text-slate-700 space-y-1.5 list-disc pl-4">
                 <li>เปิดเมนู <strong>ลงทะเบียนจองยา</strong> กรอก ชื่อผู้ป่วย, HN, แผนก, ยา Auto-Suggest, จำนวน</li>
-                <li>เลือก <strong>ห้องยาที่จองใช้ยา (Pharmacy Location)</strong> ให้ตรงห้องจ่ายจริง (Phar IV / A1 / E3 / E6 / D)</li>
+                <li>เลือก <strong>ห้องยาที่จองใช้ยา (Pharmacy Location)</strong> ให้ตรงห้องจ่ายจริง (Phar IV / A1 / E3 / E6 / D / JTHPhar)</li>
                 <li>ใส่ Note และกดพิมพ์ <strong>PDF</strong> ให้ผู้ป่วยตรวจสอบราคายาได้ทันที</li>
               </ul>
             </div>
@@ -326,7 +326,7 @@ export default function RoleInstructionTab() {
           <div className="bg-gradient-to-r from-amber-600 to-orange-600 text-white rounded-xl p-4 sm:p-5 flex items-center justify-between gap-4">
             <div>
               <h3 className="text-base sm:text-lg font-extrabold">Role 3: เจ้าหน้าที่คลังยา (Stock Clerk) — กดยืนยัน 2 ขั้นตอน + Shortcut Detail</h3>
-              <p className="text-xs sm:text-sm text-amber-100 mt-0.5">ไม่ต้องทวนสอบ Stock ซ้ำ: หลังเภสัชทวนสอบแล้ว กด 1/2 สั่งซื้อ → กด 2/2 ของมาถึง พร้อม Timestamp</p>
+              <p className="text-xs sm:text-sm text-amber-100 mt-0.5">ขั้นตอนหลัก: หลังเภสัชทวนสอบแล้ว กด 1/2 สั่งซื้อ → กด 2/2 ของมาถึง พร้อม Timestamp (และมีแท็บ Stock Re-verify สำหรับตรวจซ้ำเมื่อจำเป็น)</p>
             </div>
             <PackageCheck className="w-8 h-8 opacity-80 shrink-0 hidden sm:block" />
           </div>
@@ -366,7 +366,7 @@ export default function RoleInstructionTab() {
               </h4>
               <ul className="text-xs text-slate-700 space-y-1.5 list-disc pl-4">
                 <li><strong>Hold / เปลี่ยนวัน:</strong> แสดงแถบแจ้งเตือนทันที เพื่อชะลอการจัดเตรียมยา</li>
-                <li><strong>แท็บรายการยาค้างส่ง (Owings):</strong> กรองตามห้องยา (Phar IV, A1, E3, E6, D) และติ๊กจบงานเมื่อส่งยาครบ</li>
+                <li><strong>แท็บรายการยาค้างส่ง (Owings):</strong> กรองตามห้องยา (Phar IV, A1, E3, E6, D, JTHPhar) และติ๊กจบงานเมื่อส่งยาครบ</li>
                 <li>นำเมาส์ไปชี้ที่ช่อง <strong>Stock:</strong> เพื่อดูรายละเอียด PO, Lot และเวลาเต็มได้ตลอด</li>
               </ul>
             </div>
@@ -381,12 +381,25 @@ export default function RoleInstructionTab() {
                 <li>พิมพ์เอกสาร A4 (ไม่ตกขอบ): มีทั้งตารางสรุปยอดและตารางแยกรายคนไข้ครบช่อง <strong>☐ ติ๊ก</strong>, <strong>Stock Code</strong> และยอด <strong>Qty</strong></li>
               </ul>
             </div>
+
+            <div className="md:col-span-2 border border-indigo-200 bg-indigo-50/35 rounded-xl p-4 space-y-2">
+              <h4 className="font-bold text-sm text-indigo-900 flex items-center gap-2">
+                <span className="w-6 h-6 rounded-md bg-indigo-700 text-white text-xs flex items-center justify-center font-bold">5</span>
+                ทวนสอบ Order Verify (Stock Re-verify) — กรณีตรวจสอบสต็อกซ้ำหรือแจ้งปัญหาคลัง
+              </h4>
+              <ul className="text-xs text-slate-700 space-y-1.5 list-disc pl-4">
+                <li><strong>ตำแหน่งเมนู:</strong> เข้าเมนู <strong>คลังข้อมูลยาและราคา</strong> → เลือกแท็บ <strong>ทวนสอบ Order Verify (Stock Re-verify)</strong> (ตัวเลขสีแดงแสดงจำนวนรายการที่ยังไม่ผ่านการ Re-verify)</li>
+                <li><strong>ใช้ในกรณีไหน:</strong> ใช้เป็นขั้นตอนเสริมเมื่อคลังต้องการตรวจเช็กยอดคงเหลือจริงเทียบกับใบสั่งยา, บันทึกเลข <strong>Lot / หมายเหตุคลัง</strong> กำกับไว้ในระบบ, แจ้งปัญหายาไม่พอ/หมดอายุ, หรือรีเฟรชรายการกลับไปแจ้งเตือนทีมรักษาบน Dashboard</li>
+                <li><strong>วิธีใช้งาน:</strong> ค้นหาชื่อผู้ป่วย / HN / ชื่อยา → กดปุ่ม <span className="font-bold text-indigo-700">ทวนสอบ Order</span> → เทียบ <strong>รูปสแกนใบสั่งยา (กดซูม +/- ได้)</strong> คู่กับรายการยา, Stock Code และจำนวน</li>
+                <li><strong>บันทึกผล:</strong> กรอกชื่อผู้ทวนสอบและบันทึก Lot / หมายเหตุ แล้วกด <span className="font-bold text-indigo-700">ทวนสอบ Order สำเร็จ (Re-verify)</span> เพื่อแจ้งเตือนไปยังแพทย์ พยาบาล และเภสัชกร — หรือกด <span className="font-bold text-rose-700">ทวนสอบไม่ผ่าน</span> พร้อมระบุสาเหตุเมื่อพบปัญหาสต็อก</li>
+              </ul>
+            </div>
           </div>
 
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-900 flex items-center gap-2">
             <ClipboardCheck className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
-              <strong>ลำดับสถานะช่อง Stock:</strong> รอเภสัชทวนสอบ → รอยืนยันสั่งซื้อ (กด 1/2) → ยืนยันสั่งซื้อแล้ว (กด 2/2) → <strong>ของมาถึงแล้ว</strong>
+              <strong>ลำดับสถานะช่อง Stock:</strong> รอเภสัชทวนสอบ → รอยืนยันสั่งซื้อ (กด 1/2) → ยืนยันสั่งซื้อแล้ว (กด 2/2) → <strong>ของมาถึงแล้ว</strong> (และสามารถตรวจซ้ำเพิ่มเติมได้ผ่านแท็บ Stock Re-verify)
             </span>
           </div>
         </div>

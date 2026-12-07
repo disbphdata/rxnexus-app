@@ -50,7 +50,7 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
   const [reportScope, setReportScope] = useState<'aggregate' | 'patient'>(singleBooking ? 'patient' : 'aggregate');
   const [selectedPatientHn, setSelectedPatientHn] = useState<string>(singleBooking ? singleBooking.hn : '');
 
-  const standardLocations = ['Phar IV', 'Phar A1', 'Phar E3', 'Phar E6', 'Phar D'];
+  const standardLocations = ['Phar IV', 'Phar A1', 'Phar E3', 'Phar E6', 'Phar D', 'JTHPhar'];
   const uniqueLocations = Array.from(new Set([
     ...standardLocations,
     ...bookings.map(b => b.pharmacyLocation).filter(Boolean)

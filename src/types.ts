@@ -157,6 +157,7 @@ export interface Booking {
   cancelStatus?: BookingCancelStatus;
   stockVerification?: StockVerification;
   borrowInfo?: BorrowedMedicationInfo[];
+  importSource?: 'excel' | 'manual';
 }
 
 export interface SystemLog {

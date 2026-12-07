@@ -265,10 +265,10 @@ export default function PriceEstimation() {
                   {language === 'TH' ? 'ไม่พบข้อมูลยาเคมีบำบัดในคลัง' : 'No matching oncology drugs found'}
                 </div>
               ) : (
-                filteredDrugs.map((drug) => {
+                filteredDrugs.map((drug, idx) => {
                   return (
                     <button
-                      key={drug.id}
+                      key={`${drug.id}-${idx}`}
                       type="button"
                       onClick={() => handleAddDrug(drug)}
                       className="w-full text-left p-2.5 hover:bg-slate-50 transition-colors flex justify-between items-center text-xs"
@@ -328,13 +328,13 @@ export default function PriceEstimation() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-sans text-xs">
-                {selectedMeds.map((med) => {
+                {selectedMeds.map((med, idx) => {
                   const unitPrice = patientType === 'employee' ? med.prices.employee :
                                     patientType === 'ipd' ? med.prices.ipd :
                                     patientType === 'it' ? med.prices.it :
                                     med.prices.opd;
                   return (
-                    <tr key={med.drugId} className="hover:bg-slate-55/20 transition-colors">
+                    <tr key={`${med.drugId}-${idx}`} className="hover:bg-slate-55/20 transition-colors">
                       <td className="p-3 font-mono text-[10px] text-slate-500">{med.stockCode}</td>
                       <td className="p-3 font-bold text-slate-800">{med.drugName}</td>
                       <td className="p-3 text-right font-semibold text-slate-600">
@@ -484,13 +484,13 @@ export default function PriceEstimation() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {selectedMeds.map((med) => {
+                {selectedMeds.map((med, idx) => {
                   const unitPrice = patientType === 'employee' ? med.prices.employee :
                                     patientType === 'ipd' ? med.prices.ipd :
                                     patientType === 'it' ? med.prices.it :
                                     med.prices.opd;
                   return (
-                    <tr key={med.drugId}>
+                    <tr key={`${med.drugId}-${idx}`}>
                       <td className="p-2.5 font-mono text-xs text-slate-600">{med.stockCode}</td>
                       <td className="p-2.5 font-bold text-slate-900">{med.drugName}</td>
                       <td className="p-2.5 text-right font-semibold text-slate-700">

@@ -29,7 +29,7 @@ const PREDEFINED_DEPARTMENTS = [
     value: 'Pediatrics',
     nameEN: 'Pediatrics',
     nameTH: 'Pediatrics (แผนกกุมารเวชกรรม)',
-    relatedKeywords: ['pediatrics', 'peds', 'child', 'ped', 'กุมาร', 'เด็ก', 'ทารก', 'วัคซีนเด็ก', 'พีท']
+    relatedKeywords: ['pediatric', 'pediatrics', 'peds', 'child', 'ped', 'กุมาร', 'เด็ก', 'ทารก', 'วัคซีนเด็ก', 'พีท']
   },
   {
     value: 'Surgery',
@@ -809,8 +809,8 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   };
 
   // Delete prescription line
-  const handleRemoveMedItem = (drugId: string) => {
-    setSelectedMeds((prev) => prev.filter((item) => item.drugId !== drugId));
+  const handleRemoveMedItem = (index: number) => {
+    setSelectedMeds((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   // Grand total summary
@@ -1309,6 +1309,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
               <option value="Phar E3">Phar E3</option>
               <option value="Phar E6">Phar E6</option>
               <option value="Phar D">Phar D</option>
+              <option value="JTHPhar">JTHPhar</option>
             </select>
           </div>
         ) : (
@@ -1444,9 +1445,9 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                       {language === 'TH' ? '❌ ไม่พบรายการเวชภัณฑ์ยา' : '❌ No matching medicines'}
                     </div>
                   ) : (
-                    filteredDrugsBySearch.map((d) => (
+                    filteredDrugsBySearch.map((d, idx) => (
                       <div
-                        key={d.id}
+                        key={`${d.id}-${idx}`}
                         onMouseDown={() => {
                           setActiveDrugId(d.id);
                           setDrugSearchQuery(d.name);
@@ -1531,8 +1532,8 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {selectedMeds.map((med) => (
-                  <tr key={med.drugId} className="hover:bg-slate-50/55 transition-colors text-slate-700">
+                {selectedMeds.map((med, idx) => (
+                  <tr key={`${med.drugId}-${idx}`} className="hover:bg-slate-50/55 transition-colors text-slate-700">
                     <td className="p-3 font-semibold text-slate-800">{med.drugName}</td>
                     <td className="p-3 font-semibold text-center">{med.quantity}</td>
                     <td className="p-3 text-right text-slate-500 font-semibold">฿{med.unitPrice.toLocaleString()}</td>
@@ -1540,7 +1541,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                     <td className="p-3 text-center">
                       <button
                         type="button"
-                        onClick={() => handleRemoveMedItem(med.drugId)}
+                        onClick={() => handleRemoveMedItem(idx)}
                         className="text-red-500 hover:text-red-700 p-1 bg-red-50 hover:bg-red-100 rounded-lg transition-colors cursor-pointer"
                       >
                         <Trash className="w-3.5 h-3.5" />
@@ -1686,9 +1687,9 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                               <span>⭐ {language === 'TH' ? 'ยาในรายการจองนี้ (เคสนี้)' : 'Drugs in this Reservation'}</span>
                               <span className="text-[8.5px] font-bold text-indigo-500 font-mono">{relatedBorrowDrugs.bookingMatches.length} รายการ</span>
                             </div>
-                            {relatedBorrowDrugs.bookingMatches.map((m) => (
+                            {relatedBorrowDrugs.bookingMatches.map((m, idx) => (
                               <div
-                                key={'bk-' + m.id}
+                                key={`bk-${m.id}-${idx}`}
                                 onMouseDown={() => {
                                   setBorrowDrugId(m.id);
                                   setBorrowDrugSearchQuery(m.name);
@@ -1718,9 +1719,9 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                               <span>📦 {language === 'TH' ? 'ยาในแคตตาล็อกระบบ' : 'System Drug Catalog'}</span>
                               <span className="text-[8.5px] font-bold text-amber-600 font-mono">{relatedBorrowDrugs.catalogMatches.length} รายการ</span>
                             </div>
-                            {relatedBorrowDrugs.catalogMatches.slice(0, 30).map((d) => (
+                            {relatedBorrowDrugs.catalogMatches.slice(0, 30).map((d, idx) => (
                               <div
-                                key={'cat-' + d.id}
+                                key={`cat-${d.id}-${idx}`}
                                 onMouseDown={() => {
                                   setBorrowDrugId(d.id);
                                   setBorrowDrugSearchQuery(d.name);

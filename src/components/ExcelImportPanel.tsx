@@ -369,6 +369,31 @@ const EXCEL_DRUG_SYNONYM_MAP: Array<{
     excelName: 'Glucagen Autokit inj',
     stockCode: '51008040101001',
     fallbackName: 'Glucagen INJ (1 mg) [Glucagon]...(By…case)'
+  },
+  {
+    excelName: 'Onivyde (43mg/10ml)',
+    stockCode: '51111806000008',
+    fallbackName: 'Onivyde pegelated liposomal 43 mg/10 mL INF Vial...(By Case)...'
+  },
+  {
+    excelName: 'Keytruda INJ (100 mg/4mL) Single-use Vial ><',
+    stockCode: '51012012403014',
+    fallbackName: 'Keytruda INJ (25 mg/mL) Single-use Vial ><'
+  },
+  {
+    excelName: 'KEYTRUDA INJ (100 MG/4 ML) VIAL (= FREE =)',
+    stockCode: '51012012403027',
+    fallbackName: 'Keytruda INJ (100 mg/4 mL) Vial (FOC)'
+  },
+  {
+    excelName: 'Vincristin Inj (2 Mg/2ml) (><,!!)',
+    stockCode: '51111709000003',
+    fallbackName: 'Vincristine Inj (2 Mg/2 Ml) Amp'
+  },
+  {
+    excelName: 'Enhertu 100 mg',
+    stockCode: '51111717000030',
+    fallbackName: 'Enhertu 100 mg INJ'
   }
 ];
 
@@ -446,12 +471,27 @@ function normalizePharmacyLocation(raw: unknown): string {
   const s = String(raw ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   if (!s) return '';
   const compact = s.toLowerCase().replace(/[\s_\-.]+/g, '');
-  if (compact === 'iv' || compact === 'phariv' || compact === 'ห้องยาiv') return 'Phar IV';
-  if (compact === 'a1' || compact === 'phara1' || compact === 'ห้องยาa1') return 'Phar A1';
-  if (compact === 'e3' || compact === 'phare3' || compact === 'ห้องยาe3') return 'Phar E3';
-  if (compact === 'e6' || compact === 'phare6' || compact === 'ห้องยาe6') return 'Phar E6';
-  if (compact === 'd' || compact === 'phard' || compact === 'ห้องยาd') return 'Phar D';
+  if (compact === 'iv' || compact === 'phariv' || compact === 'pharmacyiv' || compact === 'ห้องยาiv') return 'Phar IV';
+  if (compact === 'a1' || compact === 'phara1' || compact === 'pharmacya1' || compact === 'ห้องยาa1') return 'Phar A1';
+  if (compact === 'e3' || compact === 'phare3' || compact === 'pharmacye3' || compact === 'ห้องยาe3') return 'Phar E3';
+  if (compact === 'e6' || compact === 'phare6' || compact === 'pharmacye6' || compact === 'ห้องยาe6') return 'Phar E6';
+  if (compact === 'd' || compact === 'phard' || compact === 'pharmacyd' || compact === 'ห้องยาd') return 'Phar D';
+  if (compact === 'jthphar' || compact === 'jth' || compact === 'pharjth' || compact === 'pharmacyjth' || compact === 'ห้องยาjth') return 'JTHPhar';
   return s;
+}
+
+function isPediatricPatientName(name: string): boolean {
+  const cleaned = String(name || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  if (!cleaned) return false;
+  return /^(?:ด\.?\s*ญ\.?|ด\.?\s*ช\.?|เด็กหญิง|เด็กชาย)/.test(cleaned);
+}
+
+function isPhar6EAllDateFile(fileName: string): boolean {
+  const compact = String(fileName || '')
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase()
+    .replace(/[\s_\-.]+/g, '');
+  return compact.includes('phar6ealldate');
 }
 
 function levenshteinDistance(a: string, b: string): number {
@@ -845,14 +885,32 @@ function resolveMedicationsFromRaw(
     }
   }
 
-  const hasOncoDrug = matchedMedications.some((m) => {
+  const dedupedMedications: BookingMedication[] = [];
+  const medIndexById = new Map<string, number>();
+  matchedMedications.forEach((m) => {
+    const existingIdx = medIndexById.get(m.drugId);
+    if (existingIdx !== undefined) {
+      const prev = dedupedMedications[existingIdx];
+      const mergedQty = prev.quantity + m.quantity;
+      dedupedMedications[existingIdx] = {
+        ...prev,
+        quantity: mergedQty,
+        totalPrice: prev.unitPrice * mergedQty
+      };
+    } else {
+      medIndexById.set(m.drugId, dedupedMedications.length);
+      dedupedMedications.push(m);
+    }
+  });
+
+  const hasOncoDrug = dedupedMedications.some((m) => {
     const d = drugs.find((x) => x.id === m.drugId);
     return d?.type === 'Oncology';
   });
   const mode: 'General' | 'Oncology' = hasOncoDrug ? 'Oncology' : 'General';
-  const totalAmount = matchedMedications.reduce((sum, m) => sum + m.totalPrice, 0);
+  const totalAmount = dedupedMedications.reduce((sum, m) => sum + m.totalPrice, 0);
 
-  return { matchedMedications, missingDrugs, mode, totalAmount };
+  return { matchedMedications: dedupedMedications, missingDrugs, mode, totalAmount };
 }
 
 function reevaluateParsedRows(
@@ -863,13 +921,17 @@ function reevaluateParsedRows(
   const seenInFileSignatures = new Map<string, number>();
 
   return rows.map((row) => {
+    const cappedRawEntries =
+      Array.isArray(row.rawDrugEntries) && row.rawDrugEntries.length > 0
+        ? row.rawDrugEntries.slice(0, 7)
+        : row.rawDrugEntries;
     const resolvedMeds = resolveMedicationsFromRaw(
       row.rawDrugText,
       row.rawStockCode,
       row.quantity,
       row.priceType,
       drugs,
-      row.rawDrugEntries
+      cappedRawEntries
     );
 
     const existingByHn = row.hnDigits
@@ -1036,7 +1098,7 @@ function buildBookingPayloadFromParsed(row: ParsedExcelRow): Omit<Booking, 'id' 
   };
 }
 
-const EXCEL_DRAFT_STORAGE_KEY = 'rxnexus_excel_import_draft';
+const EXCEL_DRAFT_STORAGE_KEY = 'rxnexus_excel_import_draft_v3';
 
 interface ExcelImportPanelProps {
   onEditInBookingForm?: () => void;
@@ -1047,9 +1109,11 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
     currentUser,
     bookings,
     drugs,
+    logs,
     language,
     spawnAlert,
     importBookingsFromExcel,
+    purgeExcelImportedBookings,
     adminDuplicateCases,
     addAdminDuplicateCases,
     resolveAdminDuplicateCase,
@@ -1058,6 +1122,9 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
 
   const [parsedRows, setParsedRows] = useState<ParsedExcelRow[]>(() => {
     try {
+      // Remove legacy pre-fix draft keys so stale drafts do not linger
+      sessionStorage.removeItem('rxnexus_excel_import_draft');
+      sessionStorage.removeItem('rxnexus_excel_import_draft_v2');
       const saved = sessionStorage.getItem(EXCEL_DRAFT_STORAGE_KEY);
       if (!saved) return [];
       const parsed = JSON.parse(saved);
@@ -1077,7 +1144,27 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
     }
   });
   const [isImporting, setIsImporting] = useState(false);
+  const [isPurgingExcel, setIsPurgingExcel] = useState(false);
   const [showRemoveDupConfirm, setShowRemoveDupConfirm] = useState(false);
+  const [showPurgeExcelConfirm, setShowPurgeExcelConfirm] = useState(false);
+
+  const excelImportedBookings = useMemo(() => {
+    const excelBatchTimestamps = new Set(
+      logs.filter((l) => l.action === 'Excel Batch Import').map((l) => l.timestamp)
+    );
+    const tsCounts = new Map<string, number>();
+    bookings.forEach((b) => {
+      if (b.createdAt) tsCounts.set(b.createdAt, (tsCounts.get(b.createdAt) || 0) + 1);
+    });
+
+    return bookings.filter((b) => {
+      if (b.importSource === 'excel') return true;
+      if (b.createdAt && excelBatchTimestamps.has(b.createdAt)) return true;
+      if (b.createdAt && (tsCounts.get(b.createdAt) || 0) > 1) return true;
+      if (b.pharmacyLocation === 'Pharmacy A1' || b.pharmacyLocation === 'Pharmacy E3') return true;
+      return false;
+    });
+  }, [bookings, logs]);
 
   useEffect(() => {
     if (currentUser?.role !== 'Admin') return;
@@ -1197,35 +1284,49 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
     const sampleData = [
       {
         HN: '0213000249',
-        'Patient Name': 'นาย ทดสอบ ระบบ',
-        'Date of Use': todayDDMMYYYY,
-        Department: 'Fertility',
-        Note: 'นำเข้าจาก Excel',
-        'Pharmacy Location': 'Phar IV',
-        'Drug Name': drugs[0]?.name || 'Paclitaxel 100mg',
-        Qty: 1,
-        'Price Type': 'opd',
-        Doctor: 'นพ. สมชาย',
-        Nurse: '',
-        Pharmacist: '',
-        Regimen: '',
-        Complete: 'On process'
+        'ชื่อผู้ป่วย': 'นาย ทดสอบ ระบบ',
+        'วันที่ใช้ยา': todayDDMMYYYY,
+        Regimen: 'Cycle 1 / หมายเหตุจาก Regimen',
+        Location: 'Phar IV',
+        'รายการยาที่ 1': drugs[0]?.name || 'Paclitaxel 100mg',
+        'จำนวน 1': 1,
+        'รายการยาที่ 2': '',
+        'จำนวน 2': '',
+        'รายการยาที่ 3': '',
+        'จำนวน 3': '',
+        'รายการยาที่ 4': '',
+        'จำนวน 4': '',
+        'รายการยาที่ 5': '',
+        'จำนวน 5': '',
+        'รายการยาที่ 6': '',
+        'จำนวน 6': '',
+        'รายการยาที่ 7': '',
+        'จำนวน 7': '',
+        'Complete status': 'On process',
+        'ผู้จองยา': 'พว. สมศรี'
       },
       {
         HN: '02-14-000888',
-        'Patient Name': 'นาง ตัวอย่าง ครบถ้วน',
-        'Date of Use': todayDDMMYYYY,
-        Department: 'Oncology',
-        Note: '',
-        'Pharmacy Location': 'Phar IV',
-        'Drug Name': drugs[1]?.name || drugs[0]?.name || 'Docetaxel 80mg',
-        Qty: 2,
-        'Price Type': 'opd',
-        Doctor: 'พญ. วิภา',
-        Nurse: 'พว. สมศรี',
-        Pharmacist: '',
-        Regimen: '',
-        Complete: 'Complete'
+        'ชื่อผู้ป่วย': 'ด.ญ. ตัวอย่าง กุมารเวช',
+        'วันที่ใช้ยา': todayDDMMYYYY,
+        Regimen: 'Pediatric Case',
+        Location: 'JTHPhar',
+        'รายการยาที่ 1': drugs[1]?.name || drugs[0]?.name || 'Docetaxel 80mg',
+        'จำนวน 1': 2,
+        'รายการยาที่ 2': '',
+        'จำนวน 2': '',
+        'รายการยาที่ 3': '',
+        'จำนวน 3': '',
+        'รายการยาที่ 4': '',
+        'จำนวน 4': '',
+        'รายการยาที่ 5': '',
+        'จำนวน 5': '',
+        'รายการยาที่ 6': '',
+        'จำนวน 6': '',
+        'รายการยาที่ 7': '',
+        'จำนวน 7': '',
+        'Complete status': 'Complete',
+        'ผู้จองยา': 'พว. วิภา'
       }
     ];
     const ws = XLSX.utils.json_to_sheet(sampleData);
@@ -1269,38 +1370,24 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
       });
 
       const dataArrays = rawArrays.slice(1);
+      const colDHeaderNorm = normalizeHeader(headers[3] || '');
+      const colEHeaderNorm = normalizeHeader(headers[4] || '');
       const colFHeaderNorm = normalizeHeader(headers[5] || '');
       const colGHeaderNorm = normalizeHeader(headers[6] || '');
-      const isPharmacyHeaderInF =
-        colFHeaderNorm.includes('pharmacylocation') ||
-        colFHeaderNorm.includes('location') ||
-        colFHeaderNorm.includes('ห้องยา');
       const isQtyHeaderInG =
         colGHeaderNorm.includes('qty') ||
         colGHeaderNorm.includes('quantity') ||
         colGHeaderNorm.includes('amount') ||
         colGHeaderNorm.includes('จำนวน');
-      const isDrugHeaderInF =
-        !isPharmacyHeaderInF &&
-        (colFHeaderNorm.includes('drug') ||
-          colFHeaderNorm.includes('med') ||
-          colFHeaderNorm.includes('item') ||
-          colFHeaderNorm.includes('รายการ') ||
-          colFHeaderNorm.includes('ชื่อยา'));
 
-      const hasPharmacyValueInFWithDrugInG = dataArrays.some((r) => {
-        const fStr = String(r[5] ?? '').trim();
-        const gStr = String(r[6] ?? '').trim();
-        if (!fStr || !gStr) return false;
-        const fCompact = fStr.toLowerCase().replace(/[\s_\-.]+/g, '');
-        const fLooksLikePhar = /^(phar(iv|a1|e3|e6|d)|iv|a1|e3|e6|d)$/.test(fCompact);
-        const gIsPlainNum = /^\d+(\.\d+)?$/.test(gStr);
-        return fLooksLikePhar && !gIsPlainNum && gStr.length > 2;
-      });
+      const isLegacyTemplate =
+        headers.length <= 16 &&
+        (colDHeaderNorm.includes('department') ||
+          colDHeaderNorm.includes('dept') ||
+          (colEHeaderNorm === 'pricetype' && colFHeaderNorm === 'pharmacylocation') ||
+          (colEHeaderNorm === 'pharmacylocation' && colFHeaderNorm === 'drugname' && !isQtyHeaderInG));
 
-      // Paired multi-drug mode: F-G (Drug 1 + Qty 1), H-I (Drug 2 + Qty 2), J-K (Drug 3 + Qty 3), ...
-      const usePairedMultiDrugColumns =
-        !isPharmacyHeaderInF && (isDrugHeaderInF || isQtyHeaderInG || !hasPharmacyValueInFWithDrugInG);
+      const isPhar6EAllDate = isPhar6EAllDateFile(file.name);
 
       const isMetadataHeader = (h: string): boolean => {
         if (!h || h.startsWith('__EMPTY_')) return false;
@@ -1359,9 +1446,19 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           rawRow[h] = rowArr[colIdx] ?? '';
         });
 
-        const rawHn = findColumnValue(rawRow, ['hn', 'hospitalnumber', 'เลขhn', 'รหัสผู้ป่วย', 'รหัสคนไข้']);
+        // Column A (index 0): HN
+        const colAValue = rowArr[0];
+        const rawHn =
+          !isLegacyTemplate && colAValue !== undefined && colAValue !== null && String(colAValue).trim() !== ''
+            ? colAValue
+            : findColumnValue(rawRow, ['hn', 'hospitalnumber', 'เลขhn', 'รหัสผู้ป่วย', 'รหัสคนไข้']);
+
+        // Column B (index 1): ชื่อผู้ป่วย
+        const colBValue = rowArr[1];
         const rawPatientNameInput = String(
-          findColumnValue(rawRow, ['patientname', 'name', 'ชื่อผู้ป่วย', 'ชื่อคนไข้', 'ชื่อนามสกุล', 'ชื่อสกุล', 'ชื่อ']) || ''
+          (!isLegacyTemplate && colBValue !== undefined && colBValue !== null && String(colBValue).trim() !== ''
+            ? colBValue
+            : findColumnValue(rawRow, ['patientname', 'name', 'ชื่อผู้ป่วย', 'ชื่อคนไข้', 'ชื่อนามสกุล', 'ชื่อสกุล', 'ชื่อ'])) || ''
         ).trim();
         const normalizedExcelPatientName = normalizePatientNamePrefix(rawPatientNameInput);
 
@@ -1382,7 +1479,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         const trustedFromFirebase = Boolean(firebaseTrustedName);
         const resolvedHn = existingByHn?.hn || hnFormatted;
 
-        // Always extract Date of Use directly from Column C (index 2) first
+        // Column C (index 2): วันที่ใช้ยา
         const colCValue = rowArr[2];
         const dateOfUseRaw =
           colCValue !== undefined && colCValue !== null && String(colCValue).trim() !== ''
@@ -1393,22 +1490,38 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           findColumnValue(rawRow, ['bookingdate', 'วันที่จอง', 'วันที่บันทึก']),
           todayIso
         );
-        const isLegacyTemplate =
-          (normalizeHeader(headers[4] || '') === 'pharmacylocation' &&
-            normalizeHeader(headers[5] || '') === 'drugname') ||
-          (normalizeHeader(headers[4] || '') === 'pricetype' &&
-            normalizeHeader(headers[5] || '') === 'pharmacylocation');
 
-        const department = String(
-          findColumnValue(rawRow, ['department', 'dept', 'ward', 'แผนกที่สั่งใช้ยา', 'แผนก', 'วอร์ด']) || 'OPD'
+        // Department inference rules:
+        // 1. Child prefix (ด.ญ., ด.ช., เด็กหญิง, เด็กชาย) -> "Pediatric"
+        // 2. Excel filename "Phar6E All Date" -> "IPD"
+        // 3. Otherwise Department column or "OPD"
+        const isPediatricPatient =
+          isPediatricPatientName(rawPatientNameInput) || isPediatricPatientName(rawPatientName);
+        const deptColVal = String(
+          findColumnValue(rawRow, ['department', 'dept', 'ward', 'แผนกที่สั่งใช้ยา', 'แผนก', 'วอร์ด']) || ''
         ).trim();
+        const department = isPediatricPatient
+          ? 'Pediatric'
+          : isPhar6EAllDate
+          ? 'IPD'
+          : deptColVal || 'OPD';
 
-        // Extract Pharmacy Location: only pull Column F directly when sheet uses F=Location, G=Drug; otherwise match by header
-        const colFValue = !isLegacyTemplate && !usePairedMultiDrugColumns ? rowArr[5] : undefined;
-        const rawPharmacyLoc =
-          colFValue !== undefined && colFValue !== null && String(colFValue).trim() !== ''
-            ? colFValue
-            : findColumnValue(rawRow, ['pharmacylocation', 'location', 'ห้องยาที่จองใช้ยา', 'ห้องยาที่จ่ายยา', 'ห้องยา']);
+        // Column D (index 3): Regimen -> Save into Note in Booking form
+        // Column E (index 4): Location -> Save into Pharmacy Location
+        const rawNoteValue = !isLegacyTemplate
+          ? (rowArr[3] ?? '')
+          : findColumnValue(rawRow, ['note', 'remark', 'หมายเหตุ', 'บันทึกเพิ่มเติม']);
+        const note = String(rawNoteValue || '')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .trim();
+
+        const regimen = isLegacyTemplate
+          ? String(findColumnValue(rawRow, ['regimen', 'สูตรยา']) || '').trim()
+          : '';
+
+        const rawPharmacyLoc = !isLegacyTemplate
+          ? (rowArr[4] ?? '')
+          : findColumnValue(rawRow, ['pharmacylocation', 'location', 'ห้องยาที่จองใช้ยา', 'ห้องยาที่จ่ายยา', 'ห้องยา']);
         const pharmacyLocation = normalizePharmacyLocation(rawPharmacyLoc);
 
         const priceType = normalizePriceType(
@@ -1417,28 +1530,28 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         const doctor = String(
           findColumnValue(rawRow, ['doctor', 'dr', 'แพทย์ผู้สั่งยา', 'แพทย์']) || ''
         ).trim();
+
+        // Column T (index 19): Complete status
+        const colTValue = !isLegacyTemplate && rowArr.length > 19 ? rowArr[19] : undefined;
+        const rawComplete = String(
+          (colTValue !== undefined && colTValue !== null && String(colTValue).trim() !== ''
+            ? colTValue
+            : findColumnValue(rawRow, ['complete', 'completestatus', 'status', 'สถานะ', 'state'])) || 'On process'
+        ).trim();
+        const normalizedStatus = normalizeCompleteStatus(rawComplete);
+
+        // Column U (index 20): ผู้จองยา (Nurse / Booker)
+        const colUValue = !isLegacyTemplate && rowArr.length > 20 ? rowArr[20] : undefined;
         const nurseRaw = String(
-          findColumnValue(rawRow, ['nurse', 'booker', 'requester', 'ผู้จองยา', 'ผู้จอง', 'พยาบาลผู้จองยา', 'พยาบาล']) || ''
+          (colUValue !== undefined && colUValue !== null && String(colUValue).trim() !== ''
+            ? colUValue
+            : findColumnValue(rawRow, ['nurse', 'booker', 'requester', 'ผู้จองยา', 'ผู้จอง', 'พยาบาลผู้จองยา', 'พยาบาล'])) || ''
         ).trim();
         const nurse = nurseRaw || 'ไม่ระบุ';
+
         const pharmacist = String(
           findColumnValue(rawRow, ['pharmacist', 'เภสัชกร', 'ผู้ทวนสอบ', 'ผู้ตรวจสอบ']) || ''
         ).trim();
-        const regimen = String(findColumnValue(rawRow, ['regimen', 'สูตรยา']) || '').trim();
-
-        // Extract Note (หมายเหตุ / บันทึกเพิ่มเติม) directly from Column E (index 4) first
-        const colEValue = !isLegacyTemplate ? rowArr[4] : undefined;
-        const rawNoteValue =
-          colEValue !== undefined && colEValue !== null && String(colEValue).trim() !== ''
-            ? colEValue
-            : findColumnValue(rawRow, ['note', 'remark', 'หมายเหตุ', 'บันทึกเพิ่มเติม']);
-        const note = String(rawNoteValue || '')
-          .replace(/[\u200B-\u200D\uFEFF]/g, '')
-          .trim();
-        const rawComplete = String(
-          findColumnValue(rawRow, ['complete', 'completestatus', 'status', 'สถานะ', 'state']) || 'On process'
-        ).trim();
-        const normalizedStatus = normalizeCompleteStatus(rawComplete);
 
         const rawStockCode = String(
           findColumnValue(rawRow, ['stockcode', 'drugcode', 'รหัสยา']) || ''
@@ -1448,56 +1561,54 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
 
         const rawDrugEntries: Array<{ name: string; stockCode?: string; quantity: number }> = [];
 
-        if (!isLegacyTemplate && usePairedMultiDrugColumns) {
-          // Read paired columns: F-G (5,6), H-I (7,8), J-K (9,10), and subsequent drug/qty pairs
-          for (let colIdx = 5; colIdx < rowArr.length; colIdx += 2) {
+        if (!isLegacyTemplate) {
+          // Read 7 paired drug/qty columns: F-G (5,6), H-I (7,8), J-K (9,10), L-M (11,12), N-O (13,14), P-Q (15,16), R-S (17,18)
+          // Empty cells are ignored; never read beyond Column S (index 18) for medications
+          const pairedDrugStartCols = [5, 7, 9, 11, 13, 15, 17];
+          for (const colIdx of pairedDrugStartCols) {
+            if (colIdx >= rowArr.length) break;
             const colHeader = headers[colIdx] || '';
-            const nextColHeader = headers[colIdx + 1] || '';
             if (isMetadataHeader(colHeader)) break;
 
             const cellDrug = String(rowArr[colIdx] ?? '')
               .replace(/[\u200B-\u200D\uFEFF]/g, '')
               .trim();
-            const cellQtyRaw = rowArr[colIdx + 1];
+            if (
+              !cellDrug ||
+              /^(-+|–+|—+|n\/a|none|ไม่มี|0)$/i.test(cellDrug) ||
+              /^\d+(?:\.\d+)?$/.test(cellDrug)
+            ) {
+              continue;
+            }
+
+            const cellQtyRaw = colIdx + 1 < rowArr.length ? rowArr[colIdx + 1] : '';
             const cellQtyStr = String(cellQtyRaw ?? '').trim();
             const cellQtyMatch = cellQtyStr.match(/^\d+(?:\.\d+)?/);
             const cellQtyNum = cellQtyMatch ? Number(cellQtyMatch[0]) : NaN;
+            const pairQty = !isNaN(cellQtyNum) && cellQtyNum > 0 ? cellQtyNum : 1;
 
-            // Beyond J-K (colIdx >= 11), only continue if headers or values clearly look like another Drug + Qty pair
-            if (colIdx >= 11) {
-              const headerLooksLikeDrug =
-                /drug|med|item|ยา|รายการ/i.test(colHeader) ||
-                /qty|quantity|amount|จำนวน/i.test(nextColHeader);
-              const valueLooksLikeDrugQty =
-                cellDrug.length > 1 &&
-                (!cellQtyStr || (!isNaN(cellQtyNum) && cellQtyNum > 0)) &&
-                !/^(on\s*process|complete|purchase|medicine|cancle|cancel|phar)/i.test(cellDrug);
-              if (!headerLooksLikeDrug && !valueLooksLikeDrugQty) {
-                break;
-              }
-            }
-
-            if (cellDrug) {
-              const pairQty = !isNaN(cellQtyNum) && cellQtyNum > 0 ? cellQtyNum : 1;
-              rawDrugEntries.push({
-                name: cellDrug,
-                stockCode: colIdx === 5 ? rawStockCode : '',
-                quantity: pairQty
-              });
-            }
+            rawDrugEntries.push({
+              name: cellDrug,
+              stockCode: '',
+              quantity: pairQty
+            });
           }
         }
 
-        // Fallback single-drug extraction (when F=Location, G=Drug or legacy template or empty paired read)
+        // Single-drug extraction for legacy template only
         let rawDrugText = '';
         if (rawDrugEntries.length > 0) {
           rawDrugText = rawDrugEntries.map((e) => `${e.name} x${e.quantity}`).join('\n');
-        } else {
-          const colGValue = !isLegacyTemplate && !usePairedMultiDrugColumns ? rowArr[6] : undefined;
-          const rawDrugValue =
-            colGValue !== undefined && colGValue !== null && String(colGValue).trim() !== ''
-              ? colGValue
-              : findColumnValue(rawRow, ['drugname', 'medicationname', 'medication', 'medicine', 'drug', 'รายการยา', 'ชื่อยา']);
+        } else if (isLegacyTemplate) {
+          const rawDrugValue = findColumnValue(rawRow, [
+            'drugname',
+            'medicationname',
+            'medication',
+            'medicine',
+            'drug',
+            'รายการยา',
+            'ชื่อยา'
+          ]);
           rawDrugText = String(rawDrugValue || '')
             .replace(/[\u200B-\u200D\uFEFF]/g, '')
             .trim();
@@ -1739,6 +1850,22 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {(excelImportedBookings.length > 0 || adminDuplicateCases.length > 0 || parsedRows.length > 0) && (
+            <button
+              type="button"
+              disabled={isPurgingExcel}
+              onClick={() => setShowPurgeExcelConfirm(true)}
+              className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>
+                {language === 'TH'
+                  ? `ลบข้อมูล Excel ที่ Merge ก่อนหน้า (${excelImportedBookings.length})`
+                  : `Clear Merged Excel Data (${excelImportedBookings.length})`}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleDownloadTemplate}
@@ -2159,6 +2286,69 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                 className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer"
               >
                 ยืนยันลบรายการซ้ำ ({inFileDuplicates.length} แถว)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Modal BEFORE Purging Previously Merged Excel Bookings */}
+      {showPurgeExcelConfirm && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[9999] p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl border border-rose-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="p-5 bg-rose-50 border-b border-rose-100 flex items-center gap-3">
+              <div className="p-2 bg-rose-100 text-rose-700 rounded-lg">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-sm text-rose-950">
+                  ยืนยันลบข้อมูล Excel ที่ Merge ก่อนหน้าทั้งหมด
+                </h3>
+                <p className="text-[11px] text-rose-800">
+                  พบรายการที่นำเข้าจาก Excel ในฐานข้อมูล {excelImportedBookings.length} รายการ
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-2.5 text-xs text-slate-600 leading-relaxed">
+              <p>
+                ระบบจะลบเฉพาะรายการจองยาที่ถูกนำเข้าจาก Excel ก่อนหน้า ({excelImportedBookings.length} รายการ), คิว Duplicate Review ({adminDuplicateCases.length} รายการ) และรายการที่ค้างอยู่ในตารางตัวอย่าง ({parsedRows.length} แถว) ออกทั้งหมด
+              </p>
+              <p className="font-semibold text-emerald-700">
+                * รายการจองที่พยาบาล/เภสัชกรคีย์ผ่านหน้าจอปกติ (มีรูปใบสั่งยา) จะไม่ถูกลบ
+              </p>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isPurgingExcel}
+                onClick={() => setShowPurgeExcelConfirm(false)}
+                className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={isPurgingExcel}
+                onClick={async () => {
+                  setIsPurgingExcel(true);
+                  try {
+                    const res = await purgeExcelImportedBookings();
+                    if (res.success) {
+                      setParsedRows([]);
+                      setSourceFileName('');
+                      setShowPurgeExcelConfirm(false);
+                    } else {
+                      spawnAlert(`ลบไม่สำเร็จ: ${res.error || 'Unknown error'}`, 'error');
+                    }
+                  } finally {
+                    setIsPurgingExcel(false);
+                  }
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+              >
+                {isPurgingExcel ? 'กำลังลบ...' : `ยืนยันลบทั้งหมด (${excelImportedBookings.length} รายการ)`}
               </button>
             </div>
           </div>

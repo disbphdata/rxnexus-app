@@ -2061,6 +2061,7 @@ export default function DataTable({
                           <option value="Phar E3">Phar E3</option>
                           <option value="Phar E6">Phar E6</option>
                           <option value="Phar D">Phar D</option>
+                          <option value="JTHPhar">JTHPhar</option>
                         </select>
                       </div>
 

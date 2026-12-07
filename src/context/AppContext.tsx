@@ -73,6 +73,7 @@ interface AppContextType {
   resolveAdminDuplicateCase: (caseId: string, action: 'discard' | 'import_new') => Promise<{ success: boolean; error?: string }>;
   clearAdminDuplicateCases: () => void;
   importBookingsFromExcel: (items: Array<Omit<Booking, 'id' | 'createdAt'>>) => Promise<{ success: boolean; importedCount: number; error?: string }>;
+  purgeExcelImportedBookings: () => Promise<{ success: boolean; deletedCount: number; error?: string }>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -474,6 +475,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         // Sort bookings by id or createdAt descending
         list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         setBookings(list);
+        const activeBookingIds = new Set(list.map((x) => x.id));
+        setAdminDuplicateCases((prev) => {
+          if (prev.length === 0) return prev;
+          const filtered = prev.filter((c) => activeBookingIds.has(c.existingBookingId));
+          return filtered.length === prev.length ? prev : filtered;
+        });
       }, (error) => {
         handleFirestoreError(error, OperationType.LIST, 'bookings');
       });
@@ -502,8 +509,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         });
 
         const list: Drug[] = [];
+        const seenDrugIds = new Set<string>();
         snap.forEach((docSnap) => {
-          list.push(docSnap.data() as Drug);
+          const raw = docSnap.data() as Drug;
+          const resolvedId = docSnap.id || raw.id;
+          if (resolvedId && !seenDrugIds.has(resolvedId)) {
+            seenDrugIds.add(resolvedId);
+            list.push({ ...raw, id: resolvedId });
+          }
         });
         setDrugs(list);
       }, (error) => {
@@ -901,6 +914,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             verifiedAt: ''
           },
           ...(item.cancelStatus ? { cancelStatus: item.cancelStatus } : {}),
+          importSource: 'excel',
           createdAt: nowIso
         };
 
@@ -974,6 +988,79 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const clearAdminDuplicateCases = () => {
     if (currentUser?.role !== 'Admin') return;
     setAdminDuplicateCases([]);
+  };
+
+  const purgeExcelImportedBookings = async (): Promise<{ success: boolean; deletedCount: number; error?: string }> => {
+    if (currentUser?.role !== 'Admin') {
+      return { success: false, deletedCount: 0, error: 'Unauthorized: Admin role required' };
+    }
+    setLoading(true);
+    try {
+      const excelBatchTimestamps = new Set(
+        logs.filter((l) => l.action === 'Excel Batch Import').map((l) => l.timestamp)
+      );
+      const tsCounts = new Map<string, number>();
+      bookings.forEach((b) => {
+        if (b.createdAt) tsCounts.set(b.createdAt, (tsCounts.get(b.createdAt) || 0) + 1);
+      });
+
+      const toDelete = bookings.filter((b) => {
+        if (b.importSource === 'excel') return true;
+        if (b.createdAt && excelBatchTimestamps.has(b.createdAt)) return true;
+        if (b.createdAt && (tsCounts.get(b.createdAt) || 0) > 1) return true;
+        if (b.pharmacyLocation === 'Pharmacy A1' || b.pharmacyLocation === 'Pharmacy E3') return true;
+        return false;
+      });
+
+      const deletedIds = new Set<string>();
+      for (const b of toDelete) {
+        await deleteDoc(doc(db, 'bookings', b.id));
+        deletedIds.add(b.id);
+      }
+
+      if (deletedIds.size > 0) {
+        for (const ow of owingMeds) {
+          if (deletedIds.has(ow.bookingId)) {
+            await deleteDoc(doc(db, 'owing_meds', ow.id));
+          }
+        }
+      }
+
+      setAdminDuplicateCases([]);
+      try {
+        localStorage.removeItem('rxnexus_admin_duplicate_cases');
+        localStorage.removeItem('rxnexus_prefill_excel_row');
+        sessionStorage.removeItem('rxnexus_excel_import_draft');
+        sessionStorage.removeItem('rxnexus_excel_import_draft_v2');
+      } catch {
+        // Ignore storage errors
+      }
+
+      const nowIso = new Date().toISOString();
+      const logId = 'log-' + Date.now();
+      await setDoc(doc(db, 'logs', logId), {
+        id: logId,
+        timestamp: nowIso,
+        userId: currentUser?.id || 'admin',
+        userName: currentUser?.name || 'Admin',
+        userRole: 'Admin',
+        action: 'Purge Excel Merged Bookings',
+        details: `Admin purged ${deletedIds.size} previously imported/merged Excel booking(s) to re-import cleanly.`
+      });
+
+      spawnAlert(
+        language === 'TH'
+          ? `ลบข้อมูลที่นำเข้าจาก Excel ก่อนหน้าออกหมดแล้ว (${deletedIds.size} รายการ) พร้อมอัปโหลดไฟล์ใหม่ได้เลย`
+          : `Cleared ${deletedIds.size} previously merged Excel booking(s). Ready for fresh import!`,
+        'success'
+      );
+      return { success: true, deletedCount: deletedIds.size };
+    } catch (e: any) {
+      handleFirestoreError(e, OperationType.DELETE, 'bookings');
+      return { success: false, deletedCount: 0, error: e.message || 'Error purging Excel bookings' };
+    } finally {
+      setLoading(false);
+    }
   };
 
   const updateBooking = async (id: string, b: Partial<Booking>) => {
@@ -1569,7 +1656,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const createDrug = async (d: Partial<Drug>) => {
     setLoading(true);
     try {
-      const drugId = d.id || 'drg-' + Date.now();
+      const drugId = d.id || 'drg-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
       const newDrug: Drug = {
         id: drugId,
         name: d.name || '',
@@ -2346,7 +2433,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         addAdminDuplicateCases,
         resolveAdminDuplicateCase,
         clearAdminDuplicateCases,
-        importBookingsFromExcel
+        importBookingsFromExcel,
+        purgeExcelImportedBookings
       }}
     >
       {children}

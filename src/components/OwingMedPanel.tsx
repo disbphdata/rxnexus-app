@@ -37,6 +37,7 @@ export default function OwingMedPanel() {
       'Phar E3',
       'Phar E6',
       'Phar D',
+      'JTHPhar',
       ...bookings.map((b) => (b.pharmacyLocation || '').trim()).filter(Boolean)
     ])
   );

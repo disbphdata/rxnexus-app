@@ -203,8 +203,8 @@ export default function StockManager() {
           </div>
           
           <div className="space-y-3">
-            {drugs.filter(d => d.deleteRequested).map(drug => (
-              <div key={drug.id} className="bg-white border border-amber-200/80 p-4 rounded-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4 text-xs shadow-2xs">
+            {drugs.filter(d => d.deleteRequested).map((drug, idx) => (
+              <div key={`${drug.id}-${idx}`} className="bg-white border border-amber-200/80 p-4 rounded-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4 text-xs shadow-2xs">
                 <div className="space-y-1.5 md:max-w-2xl">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-bold text-slate-800 text-sm">{drug.name}</span>
@@ -261,7 +261,7 @@ export default function StockManager() {
           </div>
           
           <div className="space-y-3">
-            {drugs.filter(d => d.editRequested).map(drug => {
+            {drugs.filter(d => d.editRequested).map((drug, idx) => {
               const req = drug.editRequest;
               if (!req) return null;
               
@@ -274,7 +274,7 @@ export default function StockManager() {
               const itDiff = drug.prices.it !== req.prices.it;
 
               return (
-                <div key={drug.id} className="bg-white border border-blue-200/80 p-4 rounded-xl flex flex-col gap-4 text-xs shadow-2xs">
+                <div key={`${drug.id}-${idx}`} className="bg-white border border-blue-200/80 p-4 rounded-xl flex flex-col gap-4 text-xs shadow-2xs">
                   <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border-b border-slate-100 pb-3">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -689,8 +689,8 @@ export default function StockManager() {
                 );
               }
 
-              return filteredList.map((drug) => (
-              <tr key={drug.id} className="hover:bg-neutral-50/40 transition-colors">
+              return filteredList.map((drug, idx) => (
+              <tr key={`${drug.id}-${idx}`} className="hover:bg-neutral-50/40 transition-colors">
                 <td className="p-4">
                   <div className="flex items-center gap-2">
                     <div>
