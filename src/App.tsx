@@ -121,10 +121,11 @@ function DashboardLayout() {
     currentUser?.role === 'Nurse' ||
     currentUser?.role === 'Doctor';
 
+  // A booking picked from the header search opens on the calendar at its date of use.
+  const [calendarFocusRequest, setCalendarFocusRequest] = useState<{ booking: Booking; nonce: number } | null>(null);
   const handleOpenBookingFromSearch = useCallback((booking: Booking) => {
-    setGlobalSearchQuery(booking.hn || booking.patientName);
-    setSearchResetTabNonce((n) => n + 1);
-    setActiveTab('dashboard');
+    setCalendarFocusRequest((prev) => ({ booking, nonce: (prev?.nonce || 0) + 1 }));
+    setActiveTab('calendar');
   }, []);
 
   const handleSubmitHeaderSearch = useCallback((query: string) => {
@@ -681,7 +682,7 @@ function DashboardLayout() {
           )}
 
           {activeTab === 'calendar' && (
-            <QueueCalendar onNavigateToDashboardAction={handleNavigateFromCalendar} />
+            <QueueCalendar onNavigateToDashboardAction={handleNavigateFromCalendar} focusRequest={calendarFocusRequest} />
           )}
 
           {activeTab === 'stocks' && (

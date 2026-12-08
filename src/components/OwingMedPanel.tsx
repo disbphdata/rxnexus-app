@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Search, CheckCircle, Clock, AlertTriangle, ShieldCheck, Check, Calendar, Filter, FileText, Printer, ArrowLeft } from 'lucide-react';
 import { Booking, formatDateToDMY } from '../types';
@@ -11,7 +11,8 @@ export default function OwingMedPanel() {
     currentUser,
     toggleMedicineOwing,
     toggleOwingResolved,
-    updateBooking
+    updateBooking,
+    ensureBookingsRange,
   } = useApp();
 
   // Settings Filter Parameters - Mirroring ReportPrinter.tsx
@@ -25,6 +26,11 @@ export default function OwingMedPanel() {
   const [drugClass, setDrugClass] = useState<'All' | 'General' | 'Oncology'>('All');
   const [hnQuery, setHnQuery] = useState<string>('');
   const [ignoreDate, setIgnoreDate] = useState<boolean>(true);
+
+  // Read older bookings only when the chosen date range reaches outside the live window.
+  useEffect(() => {
+    if (!ignoreDate) ensureBookingsRange(startDate, endDate);
+  }, [ignoreDate, startDate, endDate, ensureBookingsRange]);
 
   // Filter mode for display: Only list bookings with Owing medicines, or list All matching criteria
   const [owingFilterMode, setOwingFilterMode] = useState<'onlyOwing' | 'all' | 'onlyReady'>('onlyOwing');

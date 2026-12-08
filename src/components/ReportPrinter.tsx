@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
 import { Booking, formatDateToDMY } from '../types';
@@ -6,7 +6,7 @@ import { Printer, Calendar, FileText, Filter, CheckCircle, Eye, ArrowLeft, BookO
 import { printElementByNewWindow } from '../utils/print';
 
 export default function ReportPrinter({ singleBooking, onClose }: { singleBooking?: Booking, onClose?: () => void }) {
-  const { bookings, language, currentUser, updateBooking, owingMeds, toggleMedicineOwing, selectedPharmacyLocation, setSelectedPharmacyLocation } = useApp();
+  const { bookings, language, currentUser, updateBooking, owingMeds, toggleMedicineOwing, selectedPharmacyLocation, setSelectedPharmacyLocation, ensureBookingsRange } = useApp();
   const t = i18n[language];
 
   const formatTimestamp = (isoStr?: string) => {
@@ -41,6 +41,11 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
   const [pharmacyLocation, setPharmacyLocation] = useState<string>(selectedPharmacyLocation || 'All');
   const [hnQuery, setHnQuery] = useState<string>('');
   const [ignoreDate, setIgnoreDate] = useState<boolean>(false);
+
+  // Read older bookings only when the chosen date range reaches outside the live window.
+  useEffect(() => {
+    if (!ignoreDate) ensureBookingsRange(startDate, endDate);
+  }, [ignoreDate, startDate, endDate, ensureBookingsRange]);
   
   // HTML Fully Printable View Mode
   const [isHtmlPrintActive, setIsHtmlPrintActive] = useState(!!singleBooking);

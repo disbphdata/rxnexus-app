@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useMemo, useCallback } from 'react';
 import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
-import { collection, doc, setDoc, getDocs, onSnapshot, query, orderBy, deleteDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, onSnapshot, query, orderBy, limit, where, deleteDoc, updateDoc } from 'firebase/firestore';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { preparePrescriptionImageForSave, deletePrescriptionFromStorage, isStorageUrl } from '../utils/prescriptionStorage';
 
@@ -74,6 +74,12 @@ interface AppContextType {
   clearAdminDuplicateCases: () => void;
   importBookingsFromExcel: (items: Array<Omit<Booking, 'id' | 'createdAt'>>) => Promise<{ success: boolean; importedCount: number; error?: string }>;
   purgeExcelImportedBookings: () => Promise<{ success: boolean; deletedCount: number; error?: string }>;
+  /** First dateOfUse (YYYY-MM-DD) that is always kept in sync. Older bookings load on demand. */
+  bookingsLiveCutoff: string;
+  /** Load older bookings whose dateOfUse falls in [start, end] (YYYY-MM-DD), by whole months. */
+  ensureBookingsRange: (start: string, end: string) => void;
+  /** Load every booking (expensive: reads the whole collection once). For admin maintenance only. */
+  loadAllBookings: () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -84,12 +90,41 @@ export const useApp = () => {
   return context;
 };
 
+// Max number of recent system logs the Admin dashboard keeps in sync.
+const LOGS_LISTEN_LIMIT = 300;
+// Bookings with dateOfUse within this many days back (and all future ones) stay in sync.
+// Older bookings are only read when the calendar, a report, or a search needs them.
+const BOOKINGS_LIVE_DAYS = 90;
+
+const toYMD = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const computeBookingsCutoff = () => {
+  const d = new Date();
+  d.setDate(d.getDate() - BOOKINGS_LIVE_DAYS);
+  return toYMD(d);
+};
+
 export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     const saved = localStorage.getItem('rxnexus_user');
     return saved ? JSON.parse(saved) : null;
   });
-  const [bookings, setBookings] = useState<Booking[]>([]);
+  // Live (last BOOKINGS_LIVE_DAYS days + future) bookings, plus older ones loaded on demand.
+  const [liveBookings, setBookings] = useState<Booking[]>([]);
+  const [olderBookingGroups, setOlderBookingGroups] = useState<Record<string, Booking[]>>({});
+  const [bookingsLiveCutoff] = useState<string>(computeBookingsCutoff);
+  const olderListenersRef = useRef<Map<string, () => void>>(new Map());
+  const bookings = useMemo(() => {
+    const groups = Object.values(olderBookingGroups);
+    if (groups.length === 0) return liveBookings;
+    const byId = new Map<string, Booking>();
+    (groups as Booking[][]).forEach((g) => g.forEach((b) => byId.set(b.id, b)));
+    liveBookings.forEach((b) => byId.set(b.id, b)); // live data wins
+    const merged = Array.from(byId.values());
+    merged.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    return merged;
+  }, [liveBookings, olderBookingGroups]);
   const [drugs, setDrugs] = useState<Drug[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [logs, setLogs] = useState<SystemLog[]>([]);
@@ -203,18 +238,16 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   // Connect to Firestore collections in real-time using onSnapshot listeners
   useEffect(() => {
     if (currentUser) {
-      // Clean up legacy d-1 to d-10 drugs as requested by user
-      const legacyIds = ['d-1', 'd-2', 'd-3', 'd-4', 'd-5', 'd-6', 'd-7', 'd-8', 'd-9', 'd-10'];
-      legacyIds.forEach(async (id) => {
-        try {
-          await deleteDoc(doc(db, 'drugs', id));
-        } catch (e) {
-          // Ignore silently
-        }
-      });
+      // Clean up legacy d-1 to d-10 drugs as requested by user (once per browser, not on every login)
+      if (localStorage.getItem('rxnexus_legacy_drugs_cleaned') !== '1') {
+        const legacyIds = ['d-1', 'd-2', 'd-3', 'd-4', 'd-5', 'd-6', 'd-7', 'd-8', 'd-9', 'd-10'];
+        Promise.allSettled(legacyIds.map((id) => deleteDoc(doc(db, 'drugs', id)))).then(() => {
+          localStorage.setItem('rxnexus_legacy_drugs_cleaned', '1');
+        });
+      }
 
-      // 1. Real-time Bookings sync
-      const qBookings = query(collection(db, 'bookings'));
+      // 1. Real-time Bookings sync (only recent + future bookings, to save read quota)
+      const qBookings = query(collection(db, 'bookings'), where('dateOfUse', '>=', bookingsLiveCutoff));
       const unsubBookings = onSnapshot(qBookings, (snap) => {
         snap.docChanges().forEach((change) => {
           const b = change.doc.data() as Booking;
@@ -473,7 +506,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           list.push(docSnap.data() as Booking);
         });
         // Sort bookings by id or createdAt descending
-        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setBookings(list);
         const activeBookingIds = new Set(list.map((x) => x.id));
         setAdminDuplicateCases((prev) => {
@@ -587,7 +620,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           handleFirestoreError(error, OperationType.LIST, 'users');
         });
 
-        const qLogs = query(collection(db, 'logs'));
+        // Logs grow forever; only listen to the most recent entries to save read quota.
+        const qLogs = query(collection(db, 'logs'), orderBy('timestamp', 'desc'), limit(LOGS_LISTEN_LIMIT));
         unsubLogs = onSnapshot(qLogs, (snap) => {
           const list: SystemLog[] = [];
           snap.forEach((docSnap) => {
@@ -610,21 +644,128 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   }, [currentUser?.role, currentUser?.id]);
 
+  // ---- On-demand loading of bookings older than the live window ----
+  // Each group is a live listener too, so edits to an old booking still show up.
+  const listenOlderBookings = useCallback((key: string, q: ReturnType<typeof query>) => {
+    if (olderListenersRef.current.has(key)) return false;
+    const unsub = onSnapshot(q, (snap) => {
+      const list: Booking[] = [];
+      snap.forEach((docSnap) => list.push({ ...(docSnap.data() as Booking), id: docSnap.id }));
+      setOlderBookingGroups((prev) => ({ ...prev, [key]: list }));
+    }, (error) => {
+      console.warn(`[Bookings] Could not load older bookings (${key})`, error);
+      olderListenersRef.current.delete(key);
+    });
+    olderListenersRef.current.set(key, unsub);
+    return true;
+  }, []);
+
+  const dropOlderBookings = useCallback((key: string) => {
+    const unsub = olderListenersRef.current.get(key);
+    if (unsub) unsub();
+    olderListenersRef.current.delete(key);
+    setOlderBookingGroups((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  const ensureBookingsRange = useCallback((start: string, end: string) => {
+    if (!currentUser || !start || start >= bookingsLiveCutoff) return;
+    if (olderListenersRef.current.has('all')) return;
+    const last = !end || end >= bookingsLiveCutoff ? bookingsLiveCutoff : end;
+    let y = parseInt(start.slice(0, 4), 10);
+    let m = parseInt(start.slice(5, 7), 10);
+    const endY = parseInt(last.slice(0, 4), 10);
+    const endM = parseInt(last.slice(5, 7), 10);
+    if (isNaN(y) || isNaN(m) || isNaN(endY) || isNaN(endM)) return;
+    let guard = 0;
+    while ((y < endY || (y === endY && m <= endM)) && guard < 120) {
+      const monthStart = `${y}-${String(m).padStart(2, '0')}-01`;
+      const nextY = m === 12 ? y + 1 : y;
+      const nextM = m === 12 ? 1 : m + 1;
+      const nextMonthStart = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
+      if (monthStart < bookingsLiveCutoff) {
+        const upper = nextMonthStart < bookingsLiveCutoff ? nextMonthStart : bookingsLiveCutoff;
+        listenOlderBookings(
+          `month:${monthStart}`,
+          query(collection(db, 'bookings'), where('dateOfUse', '>=', monthStart), where('dateOfUse', '<', upper))
+        );
+      }
+      y = nextY;
+      m = nextM;
+      guard++;
+    }
+  }, [currentUser?.id, bookingsLiveCutoff, listenOlderBookings]);
+
+  const loadAllBookings = useCallback(() => {
+    if (!currentUser) return;
+    if (listenOlderBookings('all', query(collection(db, 'bookings'), where('dateOfUse', '<', bookingsLiveCutoff)))) {
+      // The full listener covers everything; drop the smaller ones.
+      Array.from(olderListenersRef.current.keys()).forEach((key) => {
+        if (key !== 'all') dropOlderBookings(key);
+      });
+    }
+  }, [currentUser?.id, bookingsLiveCutoff, listenOlderBookings, dropOlderBookings]);
+
+  // Bookings that still have unresolved owing medicines must stay visible even when they are
+  // older than the live window: listen to just those booking documents.
+  useEffect(() => {
+    if (!currentUser) return;
+    const loadedIds = new Set(bookings.map((b) => b.id));
+    owingMeds.forEach((om) => {
+      if (om.resolved || !om.bookingId || loadedIds.has(om.bookingId)) return;
+      const key = `id:${om.bookingId}`;
+      if (olderListenersRef.current.has(key)) return;
+      const unsub = onSnapshot(doc(db, 'bookings', om.bookingId), (snap) => {
+        setOlderBookingGroups((prev) => ({
+          ...prev,
+          [key]: snap.exists() ? [{ ...(snap.data() as Booking), id: snap.id }] : []
+        }));
+      }, (error) => {
+        console.warn(`[Bookings] Could not load booking ${om.bookingId}`, error);
+      });
+      olderListenersRef.current.set(key, unsub);
+    });
+  }, [owingMeds, bookings, currentUser?.id]);
+
+  // Stop all on-demand listeners when the user logs out or changes.
+  useEffect(() => {
+    const listeners = olderListenersRef.current;
+    return () => {
+      listeners.forEach((unsub) => unsub());
+      listeners.clear();
+      setOlderBookingGroups({});
+    };
+  }, [currentUser?.id]);
+
   // Handle clinic staff secure authentication using Firestore and Firebase Auth
   const login = async (username: string, password: string) => {
     setLoading(true);
     try {
-      // Check user authentication record in Firestore collection first
+      // Check user authentication record in Firestore collection first.
+      // Query by exact username first (reads only the matching document);
+      // fall back to a full scan only when that finds nothing, e.g. different letter case.
       const usersRef = collection(db, 'users');
-      const snap = await getDocs(usersRef);
       let matchedUser: User | null = null;
-      
-      snap.forEach((docSnap) => {
+      const matchUser = (u: User) =>
+        u.username.trim().toLowerCase() === username.trim().toLowerCase() && u.password === password;
+
+      const exactSnap = await getDocs(query(usersRef, where('username', '==', username.trim())));
+      exactSnap.forEach((docSnap) => {
         const u = docSnap.data() as User;
-        if (u.username.trim().toLowerCase() === username.trim().toLowerCase() && u.password === password) {
-          matchedUser = u;
-        }
+        if (matchUser(u)) matchedUser = u;
       });
+
+      if (!matchedUser) {
+        const snap = await getDocs(usersRef);
+        snap.forEach((docSnap) => {
+          const u = docSnap.data() as User;
+          if (matchUser(u)) matchedUser = u;
+        });
+      }
 
       if (!matchedUser) {
         return { success: false, error: 'Invalid User ID / Username or Password!' };
@@ -2434,7 +2575,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         resolveAdminDuplicateCase,
         clearAdminDuplicateCases,
         importBookingsFromExcel,
-        purgeExcelImportedBookings
+        purgeExcelImportedBookings,
+        bookingsLiveCutoff,
+        ensureBookingsRange,
+        loadAllBookings
       }}
     >
       {children}

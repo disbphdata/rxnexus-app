@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
 import { Booking, formatDateToDMY, normalizePatientNamePrefix } from '../types';
@@ -6,10 +6,12 @@ import { ChevronLeft, ChevronRight, HelpCircle, Check, Clock, Loader, Calendar a
 
 interface QueueCalendarProps {
   onNavigateToDashboardAction?: (booking: Booking, actionMode: 'pharmacist' | 'stock') => void;
+  /** Booking picked from the header search: jump to its month and open it. */
+  focusRequest?: { booking: Booking; nonce: number } | null;
 }
 
-export default function QueueCalendar({ onNavigateToDashboardAction }: QueueCalendarProps) {
-  const { bookings, drugs, language, currentUser, deleteBooking } = useApp();
+export default function QueueCalendar({ onNavigateToDashboardAction, focusRequest }: QueueCalendarProps) {
+  const { bookings, drugs, language, currentUser, deleteBooking, ensureBookingsRange } = useApp();
   const t = i18n[language];
 
   // Selected mode filter tab: 'All' | 'General' | 'Oncology' | 'IV'
@@ -39,6 +41,24 @@ export default function QueueCalendar({ onNavigateToDashboardAction }: QueueCale
   const WEEKDAYS = language === 'TH' ? TH_WEEKDAYS : EN_WEEKDAYS;
 
   // Calendar math calculations
+  // Jump to the month of a booking chosen in the header search and open its details.
+  useEffect(() => {
+    if (!focusRequest?.booking) return;
+    const parts = (focusRequest.booking.dateOfUse || '').split('-');
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10) - 1;
+    if (!isNaN(y) && !isNaN(m)) setCurrentDate(new Date(y, m, 1));
+    setCalendarTab('All');
+    setSelectedBooking(focusRequest.booking);
+  }, [focusRequest?.nonce]);
+
+  // Months older than the live window are read from Firestore only when the user opens them.
+  useEffect(() => {
+    const mm = String(month + 1).padStart(2, '0');
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    ensureBookingsRange(`${year}-${mm}-01`, `${year}-${mm}-${String(lastDay).padStart(2, '0')}`);
+  }, [year, month, ensureBookingsRange]);
+
   const firstDayOfMonth = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 

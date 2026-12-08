@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2 } from 'lucide-react';
 import { db } from '../lib/firebase';
@@ -18,7 +18,13 @@ interface DatabaseMaintenanceProps {
 }
 
 export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMaintenanceProps) {
-  const { bookings, language, spawnAlert, currentUser } = useApp();
+  const { bookings, language, spawnAlert, currentUser, loadAllBookings } = useApp();
+
+  // Maintenance works on old records (archive, image cleanup), so it needs every booking.
+  // This reads the whole bookings collection, but only when an Admin opens this page.
+  useEffect(() => {
+    loadAllBookings();
+  }, [loadAllBookings]);
   const [isProcessing, setIsProcessing] = useState(false);
 
   // Monthly archive states
