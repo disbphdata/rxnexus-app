@@ -31,7 +31,7 @@ interface AppContextType {
   login: (u: string, p: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => void;
   fetchBookings: () => Promise<void>;
-  fetchDrugs: () => Promise<void>;
+  fetchDrugs: (force?: boolean) => Promise<void>;
   fetchUsers: () => Promise<void>;
   fetchLogs: () => Promise<void>;
   createBooking: (b: Partial<Booking>) => Promise<{ success: boolean; error?: string; booking?: Booking }>;
@@ -80,6 +80,8 @@ interface AppContextType {
   ensureBookingsRange: (start: string, end: string) => void;
   /** Load every booking (expensive: reads the whole collection once). For admin maintenance only. */
   loadAllBookings: () => void;
+  /** True once full historical bookings (> BOOKINGS_LIVE_DAYS) have been loaded via loadAllBookings. */
+  allBookingsLoaded: boolean;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -94,7 +96,41 @@ export const useApp = () => {
 const LOGS_LISTEN_LIMIT = 300;
 // Bookings with dateOfUse within this many days back (and all future ones) stay in sync.
 // Older bookings are only read when the calendar, a report, or a search needs them.
-const BOOKINGS_LIVE_DAYS = 90;
+const BOOKINGS_LIVE_DAYS = 30;
+
+// Cache drugs catalog in localStorage so staff logins & page opens avoid re-reading 450+ docs every time.
+const DRUGS_CACHE_KEY = 'rxnexus_drugs_cache_v1';
+const DRUGS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+const readDrugsCache = (): { items: Drug[]; fresh: boolean } | null => {
+  try {
+    const raw = localStorage.getItem(DRUGS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; items?: Drug[] };
+    if (!Array.isArray(parsed?.items)) return null;
+    const fresh = typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt < DRUGS_CACHE_TTL_MS;
+    return { items: parsed.items, fresh };
+  } catch {
+    return null;
+  }
+};
+
+const writeDrugsCache = (items: Drug[]) => {
+  try {
+    localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), items }));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const isQuotaExceededError = (err: unknown): boolean => {
+  const code = (err as any)?.code;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    code === 'resource-exhausted' ||
+    /resource-exhausted|quota exceeded|free daily read units/i.test(msg)
+  );
+};
 
 const toYMD = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -114,6 +150,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [liveBookings, setBookings] = useState<Booking[]>([]);
   const [olderBookingGroups, setOlderBookingGroups] = useState<Record<string, Booking[]>>({});
   const [bookingsLiveCutoff] = useState<string>(computeBookingsCutoff);
+  const [allBookingsLoaded, setAllBookingsLoaded] = useState(false);
   const olderListenersRef = useRef<Map<string, () => void>>(new Map());
   const bookings = useMemo(() => {
     const groups = Object.values(olderBookingGroups);
@@ -229,9 +266,75 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const clearAlerts = () => setAlerts([]);
 
+  const quotaAlertShownRef = useRef(false);
+  const drugsFetchInFlightRef = useRef<Promise<void> | null>(null);
+
+  const notifyQuotaExceeded = useCallback(() => {
+    if (quotaAlertShownRef.current) return;
+    quotaAlertShownRef.current = true;
+    const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
+    spawnAlert(
+      langPref === 'TH'
+        ? '⚠️ โควตาการอ่านข้อมูล Firestore รายวันเต็มชั่วคราว (รีเซ็ตอัตโนมัติ ~15:00 น. ตามเวลาไทย) ระบบยังคงแสดงข้อมูลล่าสุดจากแคชในเครื่อง'
+        : '⚠️ Daily Firestore read quota reached (resets around 15:00 ICT). Showing locally cached data.',
+      'warning'
+    );
+  }, []);
+
+  const updateDrugsStateAndCache = useCallback((updater: (prev: Drug[]) => Drug[]) => {
+    setDrugs((prev) => {
+      const next = updater(prev);
+      writeDrugsCache(next);
+      return next;
+    });
+  }, []);
+
   // Empty dummy fetch functions for backward compatibility without breaking existing caller interfaces
   const fetchBookings = async () => {};
-  const fetchDrugs = async () => {};
+  const fetchDrugs = useCallback(async (force = false) => {
+    if (!currentUser) return;
+    const cached = readDrugsCache();
+    if (!force && cached && cached.fresh) {
+      setDrugs(cached.items);
+      return;
+    }
+    if (cached && cached.items.length > 0) {
+      setDrugs((prev) => (prev.length > 0 ? prev : cached.items));
+    }
+    if (drugsFetchInFlightRef.current) {
+      return drugsFetchInFlightRef.current;
+    }
+
+    const req = (async () => {
+      try {
+        const snap = await getDocs(collection(db, 'drugs'));
+        const list: Drug[] = [];
+        const seenDrugIds = new Set<string>();
+        snap.forEach((docSnap) => {
+          const raw = docSnap.data() as Drug;
+          const resolvedId = docSnap.id || raw.id;
+          if (resolvedId && !seenDrugIds.has(resolvedId)) {
+            seenDrugIds.add(resolvedId);
+            list.push({ ...raw, id: resolvedId });
+          }
+        });
+        setDrugs(list);
+        writeDrugsCache(list);
+      } catch (error) {
+        if (isQuotaExceededError(error)) {
+          notifyQuotaExceeded();
+          console.warn('[Drugs] Firestore read quota exceeded, using cached catalog.');
+        } else {
+          console.error('[Drugs] Failed to fetch catalog:', error);
+        }
+      } finally {
+        drugsFetchInFlightRef.current = null;
+      }
+    })();
+
+    drugsFetchInFlightRef.current = req;
+    return req;
+  }, [currentUser?.id, notifyQuotaExceeded]);
   const fetchUsers = async () => {};
   const fetchLogs = async () => {};
 
@@ -511,56 +614,31 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         const activeBookingIds = new Set(list.map((x) => x.id));
         setAdminDuplicateCases((prev) => {
           if (prev.length === 0) return prev;
-          const filtered = prev.filter((c) => activeBookingIds.has(c.existingBookingId));
+          const filtered = prev.filter((c) => {
+            if (activeBookingIds.has(c.existingBookingId)) return true;
+            if (!olderListenersRef.current.has('all') && c.existingDateOfUse && c.existingDateOfUse < bookingsLiveCutoff) {
+              return true;
+            }
+            return false;
+          });
           return filtered.length === prev.length ? prev : filtered;
         });
       }, (error) => {
+        if (isQuotaExceededError(error)) {
+          notifyQuotaExceeded();
+          return;
+        }
         handleFirestoreError(error, OperationType.LIST, 'bookings');
       });
 
-      // 2. Real-time Drug list sync + Admin alert when Pharmacist edits drug catalog
-      const qDrugs = query(collection(db, 'drugs'));
-      const unsubDrugs = onSnapshot(qDrugs, (snap) => {
-        const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-        const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
-        const isThai = langPref === 'TH';
+      // 2. Cached one-time Drug catalog fetch (30-min localStorage TTL, manual Refresh supported)
+      void fetchDrugs(false);
 
-        snap.docChanges().forEach((change) => {
-          const d = change.doc.data() as Drug;
-          const currEditStamp = d.editRequested ? (d.editRequestedAt || 'requested') : '';
-          const prevEditStamp = prevDrugEditRequestRef.current[d.id] || '';
-          prevDrugEditRequestRef.current[d.id] = currEditStamp;
-
-          if (change.type === 'modified' && isAdmin) {
-            if (d.editRequested && currEditStamp !== prevEditStamp) {
-              const alertMsg = isThai
-                ? `💊 แจ้งเตือน Admin: เภสัชกร ${d.editRequestedBy || 'Pharmacist'} ขอแก้ไขข้อมูลยา "${d.name}" (${d.stockCode}) กรุณาตรวจสอบและอนุมัติ`
-                : `💊 Admin Review Required: Pharmacist ${d.editRequestedBy || 'Staff'} modified drug "${d.name}" (${d.stockCode}). Please verify.`;
-              spawnAlert(alertMsg, 'info');
-            }
-          }
-        });
-
-        const list: Drug[] = [];
-        const seenDrugIds = new Set<string>();
-        snap.forEach((docSnap) => {
-          const raw = docSnap.data() as Drug;
-          const resolvedId = docSnap.id || raw.id;
-          if (resolvedId && !seenDrugIds.has(resolvedId)) {
-            seenDrugIds.add(resolvedId);
-            list.push({ ...raw, id: resolvedId });
-          }
-        });
-        setDrugs(list);
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'drugs');
-      });
-
-      // 3. Real-time User profiles and system trace logs sync (restricted for admin dashboards)
+      // 3. Real-time User profiles, unresolved owing meds, and recent logs
       let unsubUsers = () => {};
       let unsubLogs = () => {};
 
-      const qOwing = query(collection(db, 'owing_meds'));
+      const qOwing = query(collection(db, 'owing_meds'), where('resolved', '==', false));
       const unsubOwing = onSnapshot(qOwing, (snap) => {
         const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
         const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
@@ -573,9 +651,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           const pendingMeds = (om.medications || []).filter(m => !m.received);
           const pendingCount = om.resolved ? 0 : pendingMeds.length;
           const prevPendingCount = prevOwingUnresolvedRef.current[om.id] ?? 0;
-          prevOwingUnresolvedRef.current[om.id] = pendingCount;
+          prevOwingUnresolvedRef.current[om.id] = change.type === 'removed' ? 0 : pendingCount;
 
-          if (om.resolved || pendingCount === 0) {
+          if (change.type === 'removed' || om.resolved || pendingCount === 0) {
             // Stop active owing alerts for this booking immediately
             setAlerts((prev) => prev.filter((a) => !(a.bookingId === om.bookingId && a.category === 'owing')));
             return;
@@ -605,6 +683,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         setOwingMeds(list);
       }, (error) => {
+        if (isQuotaExceededError(error)) {
+          notifyQuotaExceeded();
+          return;
+        }
         handleFirestoreError(error, OperationType.LIST, 'owing_meds');
       });
 
@@ -617,6 +699,10 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           });
           setUsers(list);
         }, (error) => {
+          if (isQuotaExceededError(error)) {
+            notifyQuotaExceeded();
+            return;
+          }
           handleFirestoreError(error, OperationType.LIST, 'users');
         });
 
@@ -630,19 +716,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
           setLogs(list);
         }, (error) => {
+          if (isQuotaExceededError(error)) {
+            notifyQuotaExceeded();
+            return;
+          }
           handleFirestoreError(error, OperationType.LIST, 'logs');
         });
       }
 
       return () => {
         unsubBookings();
-        unsubDrugs();
         unsubUsers();
         unsubLogs();
         unsubOwing();
       };
     }
-  }, [currentUser?.role, currentUser?.id]);
+  }, [currentUser?.role, currentUser?.id, bookingsLiveCutoff, fetchDrugs, notifyQuotaExceeded]);
 
   // ---- On-demand loading of bookings older than the live window ----
   // Each group is a live listener too, so edits to an old booking still show up.
@@ -652,18 +741,25 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const list: Booking[] = [];
       snap.forEach((docSnap) => list.push({ ...(docSnap.data() as Booking), id: docSnap.id }));
       setOlderBookingGroups((prev) => ({ ...prev, [key]: list }));
+      if (key === 'all') setAllBookingsLoaded(true);
     }, (error) => {
-      console.warn(`[Bookings] Could not load older bookings (${key})`, error);
+      if (isQuotaExceededError(error)) {
+        notifyQuotaExceeded();
+      } else {
+        console.warn(`[Bookings] Could not load older bookings (${key})`, error);
+      }
       olderListenersRef.current.delete(key);
+      if (key === 'all') setAllBookingsLoaded(false);
     });
     olderListenersRef.current.set(key, unsub);
     return true;
-  }, []);
+  }, [notifyQuotaExceeded]);
 
   const dropOlderBookings = useCallback((key: string) => {
     const unsub = olderListenersRef.current.get(key);
     if (unsub) unsub();
     olderListenersRef.current.delete(key);
+    if (key === 'all') setAllBookingsLoaded(false);
     setOlderBookingGroups((prev) => {
       if (!(key in prev)) return prev;
       const next = { ...prev };
@@ -738,6 +834,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       listeners.forEach((unsub) => unsub());
       listeners.clear();
       setOlderBookingGroups({});
+      setAllBookingsLoaded(false);
     };
   }, [currentUser?.id]);
 
@@ -1812,6 +1909,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       };
 
       await setDoc(doc(db, 'drugs', drugId), newDrug);
+      updateDrugsStateAndCache((prev) => [...prev.filter((x) => x.id !== drugId), newDrug]);
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -1858,6 +1956,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
 
       await updateDoc(docRef, updateData);
+      updateDrugsStateAndCache((prev) => prev.map((x) => (x.id === id ? { ...x, ...updateData } : x)));
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -1890,6 +1989,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setLoading(true);
     try {
       await deleteDoc(doc(db, 'drugs', id));
+      updateDrugsStateAndCache((prev) => prev.filter((x) => x.id !== id));
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -1922,12 +2022,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setLoading(true);
     try {
       const docRef = doc(db, 'drugs', id);
-      await updateDoc(docRef, {
+      const patch = {
         deleteRequested: true,
         deleteReason: reason,
         deleteRequestedBy: currentUser?.name || currentUser?.username || 'Staff',
         deleteRequestedAt: new Date().toISOString()
-      });
+      };
+      await updateDoc(docRef, patch);
+      updateDrugsStateAndCache((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -1960,12 +2062,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setLoading(true);
     try {
       const docRef = doc(db, 'drugs', id);
-      await updateDoc(docRef, {
+      const patch = {
         deleteRequested: false,
         deleteReason: '',
         deleteRequestedBy: '',
         deleteRequestedAt: ''
-      });
+      };
+      await updateDoc(docRef, patch);
+      updateDrugsStateAndCache((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -2001,7 +2105,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const proposed = {
         name: d.name || '',
         stockCode: d.stockCode || '',
-        type: d.type || 'General',
+        type: (d.type || 'General') as 'General' | 'Oncology',
         prices: {
           employee: Number(d.prices?.employee) || 0,
           opd: Number(d.prices?.opd) || 0,
@@ -2010,12 +2114,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
       };
 
-      await updateDoc(docRef, {
+      const patch = {
         editRequested: true,
         editRequestedBy: currentUser?.name || currentUser?.username || 'Pharmacist',
         editRequestedAt: new Date().toISOString(),
         editRequest: proposed
-      });
+      };
+      await updateDoc(docRef, patch);
+      updateDrugsStateAndCache((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -2054,21 +2160,39 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
 
       const prop = drugInList.editRequest;
+      const nextPrices = {
+        employee: Number(prop.prices.employee) || 0,
+        opd: Number(prop.prices.opd) || 0,
+        ipd: Number(prop.prices.ipd) || 0,
+        it: Number(prop.prices.it) || 0
+      };
       await updateDoc(docRef, {
         name: prop.name,
         type: prop.type,
         stockCode: prop.stockCode,
-        prices: {
-          employee: Number(prop.prices.employee) || 0,
-          opd: Number(prop.prices.opd) || 0,
-          ipd: Number(prop.prices.ipd) || 0,
-          it: Number(prop.prices.it) || 0
-        },
+        prices: nextPrices,
         editRequested: false,
         editRequestedBy: '',
         editRequestedAt: '',
         editRequest: null
       });
+      updateDrugsStateAndCache((prev) =>
+        prev.map((x) =>
+          x.id === id
+            ? {
+                ...x,
+                name: prop.name,
+                type: prop.type,
+                stockCode: prop.stockCode,
+                prices: nextPrices,
+                editRequested: false,
+                editRequestedBy: '',
+                editRequestedAt: '',
+                editRequest: undefined
+              }
+            : x
+        )
+      );
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -2107,6 +2231,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         editRequestedAt: '',
         editRequest: null
       });
+      updateDrugsStateAndCache((prev) =>
+        prev.map((x) =>
+          x.id === id
+            ? { ...x, editRequested: false, editRequestedBy: '', editRequestedAt: '', editRequest: undefined }
+            : x
+        )
+      );
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -2578,7 +2709,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         purgeExcelImportedBookings,
         bookingsLiveCutoff,
         ensureBookingsRange,
-        loadAllBookings
+        loadAllBookings,
+        allBookingsLoaded
       }}
     >
       {children}

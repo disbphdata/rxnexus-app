@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
 import { Drug } from '../types';
-import { Plus, Trash, Edit2, Check, X, ShieldAlert, ArrowUpDown, Search, ShieldCheck, RotateCcw, ZoomIn, ZoomOut, CheckCircle, Clock, Eye, AlertCircle, FileText } from 'lucide-react';
+import { Plus, Trash, Edit2, Check, X, ShieldAlert, ArrowUpDown, Search, ShieldCheck, RotateCcw, ZoomIn, ZoomOut, CheckCircle, Clock, Eye, AlertCircle, FileText, RefreshCw } from 'lucide-react';
 
 export default function StockManager() {
   const {
@@ -19,6 +19,7 @@ export default function StockManager() {
     approveEditDrug,
     rejectEditDrug,
     stockReverifyOrder,
+    fetchDrugs,
     spawnAlert
   } = useApp();
 
@@ -60,6 +61,7 @@ export default function StockManager() {
   const [priceIT, setPriceIT] = useState('');
 
   const [formError, setFormError] = useState('');
+  const [isRefreshingDrugs, setIsRefreshingDrugs] = useState(false);
 
   // Clear fields helper
   const resetForm = () => {
@@ -182,16 +184,39 @@ export default function StockManager() {
           </p>
         </div>
 
-        {isPharmacistOrAdmin && !showAddForm && (
+        <div className="flex items-center gap-2 flex-wrap">
           <button
-            id="open-register-drug-btn"
-            onClick={() => setShowAddForm(true)}
-            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold uppercase transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+            type="button"
+            disabled={isRefreshingDrugs}
+            onClick={async () => {
+              setIsRefreshingDrugs(true);
+              try {
+                await fetchDrugs(true);
+                spawnAlert(
+                  language === 'TH' ? 'อัปเดตรายการยาจากฐานข้อมูลล่าสุดแล้ว' : 'Drug catalog refreshed from server.',
+                  'success'
+                );
+              } finally {
+                setIsRefreshingDrugs(false);
+              }
+            }}
+            className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold uppercase transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <Plus className="w-4 h-4" />
-            {t.addNewDrug}
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingDrugs ? 'animate-spin' : ''}`} />
+            {language === 'TH' ? 'รีเฟรชรายการยา' : 'Refresh Catalog'}
           </button>
-        )}
+
+          {isPharmacistOrAdmin && !showAddForm && (
+            <button
+              id="open-register-drug-btn"
+              onClick={() => setShowAddForm(true)}
+              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold uppercase transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {t.addNewDrug}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Admin Deletion Requests Pending Approval Panel */}

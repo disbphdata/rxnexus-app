@@ -67,8 +67,8 @@ export default function DataTable({
 
   const t = i18n[language];
 
-  // Selected classification tab: All vs General vs Oncology vs Hold vs Rejected vs CancelRequested
-  const [activeTab, setActiveTab] = useState<'All' | 'General' | 'Oncology' | 'Hold' | 'Rejected' | 'CancelRequested'>('All');
+  // Selected classification tab: All vs General vs Oncology vs PendingVerify vs Hold vs Rejected vs CancelRequested
+  const [activeTab, setActiveTab] = useState<'All' | 'General' | 'Oncology' | 'PendingVerify' | 'Hold' | 'Rejected' | 'CancelRequested'>('All');
   const deferredSearchQuery = useDeferredValue(initialSearchQuery.trim());
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [selectedImageZoom, setSelectedImageZoom] = useState<number>(1);
@@ -315,7 +315,31 @@ export default function DataTable({
     }
   }, [pendingCalendarAction, bookings, currentUser?.name, language]);
 
+  const isWithinVisibleDateWindow = (b: Booking) => {
+    if (!b.dateOfUse) return true;
+    try {
+      const useDate = new Date(b.dateOfUse);
+      useDate.setHours(0, 0, 0, 0);
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      if (useDate >= today) return true;
+      const diffTime = today.getTime() - useDate.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      return diffDays <= 5;
+    } catch {
+      return true;
+    }
+  };
+
+  const isPendingVerifyBooking = (b: Booking) =>
+    !b.cancelStatus?.approved &&
+    b.pharmacistVerification?.status !== 'Verified' &&
+    b.pharmacistVerification?.status !== 'Rejected';
+
   // Counts
+  const pendingVerifyCount = bookings.filter((b) => isWithinVisibleDateWindow(b) && isPendingVerifyBooking(b)).length;
   const rejectedCount = bookings.filter((b) => b.pharmacistVerification?.status === 'Rejected').length;
   const cancelReqCount = bookings.filter((b) => b.cancelStatus?.isRequested === true && !b.cancelStatus?.approved).length;
 
@@ -381,6 +405,8 @@ export default function DataTable({
       belongsToTab = b.mode === 'General' && !hasOncologyDrug;
     } else if (activeTab === 'Oncology') {
       belongsToTab = hasOncologyDrug || isOncologyWard || b.mode === 'Oncology';
+    } else if (activeTab === 'PendingVerify') {
+      belongsToTab = isPendingVerifyBooking(b);
     } else if (activeTab === 'Hold') {
       belongsToTab = b.holdStatus?.isHeld === true;
     } else if (activeTab === 'Rejected') {
@@ -404,24 +430,7 @@ export default function DataTable({
     if (trimmedSearch.length > 0) return true;
 
     // Check if within 5 days of use limit
-    if (!b.dateOfUse) return true;
-    try {
-      const useDate = new Date(b.dateOfUse);
-      useDate.setHours(0, 0, 0, 0);
-
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-
-      if (useDate >= today) {
-        return true;
-      } else {
-        const diffTime = today.getTime() - useDate.getTime();
-        const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-        return diffDays <= 5;
-      }
-    } catch {
-      return true;
-    }
+    return isWithinVisibleDateWindow(b);
   });
 
   // Action validation based on User Roles
@@ -444,58 +453,77 @@ export default function DataTable({
 
   return (
     <div className="space-y-6">
-      {/* Full-width Category Tabs Bar (no horizontal scroll) */}
-      <div className="bg-white p-2.5 sm:p-3 rounded-xl border border-slate-200 shadow-sm">
+      {/* Full-width Category Tabs Bar (all 7 tabs fit in 1 bar without scrolling) */}
+      <div className="bg-white p-2 sm:p-2.5 rounded-xl border border-slate-200 shadow-sm">
         {/* Toggle tabs */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-row lg:items-center bg-slate-50 p-1.5 rounded-xl border border-slate-200 w-full gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:flex lg:flex-row lg:items-center bg-slate-50 p-1 rounded-xl border border-slate-200 w-full gap-1">
           <button
             id="tab-all-btn"
             onClick={() => setActiveTab('All')}
-            className={`lg:flex-1 px-3 py-2 font-semibold text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
               activeTab === 'All'
                 ? 'bg-slate-800 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            {t.tabAll}
+            {language === 'TH' ? 'ทั้งหมด' : 'All'}
           </button>
           <button
             id="tab-general-btn"
             onClick={() => setActiveTab('General')}
-            className={`lg:flex-1 px-3 py-2 font-semibold text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
               activeTab === 'General'
                 ? 'bg-blue-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            {t.tabGeneral}
+            {language === 'TH' ? 'ยาทั่วไป' : 'General'}
           </button>
           <button
             id="tab-oncology-btn"
             onClick={() => setActiveTab('Oncology')}
-            className={`lg:flex-1 px-3 py-2 font-semibold text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
               activeTab === 'Oncology'
                 ? 'bg-red-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            {t.tabOncology}
+            Oncology
+          </button>
+          <button
+            id="tab-pending-verify-btn"
+            onClick={() => setActiveTab('PendingVerify')}
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'PendingVerify'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-indigo-700 hover:bg-indigo-50'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>{language === 'TH' ? 'รอ Verify' : 'Pending Verify'}</span>
+            {pendingVerifyCount > 0 && (
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
+                activeTab === 'PendingVerify' ? 'bg-white text-indigo-700' : 'bg-indigo-100 text-indigo-700'
+              }`}>
+                {pendingVerifyCount}
+              </span>
+            )}
           </button>
           <button
             id="tab-hold-btn"
             onClick={() => setActiveTab('Hold')}
-            className={`lg:flex-1 px-3 py-2 font-semibold text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center cursor-pointer ${
               activeTab === 'Hold'
                 ? 'bg-amber-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-white hover:text-slate-900'
             }`}
           >
-            {language === 'TH' ? 'รายการยา HOLD' : 'Held Medications'}
+            {language === 'TH' ? 'ยา HOLD' : 'Hold'}
           </button>
           <button
             id="tab-rejected-btn"
             onClick={() => setActiveTab('Rejected')}
-            className={`lg:flex-1 px-3 py-2 font-semibold text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
               activeTab === 'Rejected'
                 ? 'bg-rose-600 text-white shadow-xs'
                 : 'text-rose-600 hover:bg-rose-50'
@@ -504,7 +532,7 @@ export default function DataTable({
             <XCircle className="w-3.5 h-3.5 shrink-0" />
             <span>{language === 'TH' ? 'Verify ไม่ผ่าน' : 'Not Approved'}</span>
             {rejectedCount > 0 && (
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
                 activeTab === 'Rejected' ? 'bg-white text-rose-700' : 'bg-rose-100 text-rose-700'
               }`}>
                 {rejectedCount}
@@ -514,7 +542,7 @@ export default function DataTable({
           <button
             id="tab-cancel-req-btn"
             onClick={() => setActiveTab('CancelRequested')}
-            className={`lg:flex-1 px-3 py-2 font-semibold text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
               activeTab === 'CancelRequested'
                 ? 'bg-amber-700 text-white shadow-xs'
                 : 'text-amber-700 hover:bg-amber-50'
@@ -523,7 +551,7 @@ export default function DataTable({
             <Ban className="w-3.5 h-3.5 shrink-0" />
             <span>{language === 'TH' ? 'คำขอยกเลิก' : 'Cancel Req'}</span>
             {cancelReqCount > 0 && (
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
                 activeTab === 'CancelRequested' ? 'bg-white text-amber-800' : 'bg-amber-100 text-amber-800'
               }`}>
                 {cancelReqCount}

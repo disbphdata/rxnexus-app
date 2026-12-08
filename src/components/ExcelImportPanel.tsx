@@ -394,6 +394,61 @@ const EXCEL_DRUG_SYNONYM_MAP: Array<{
     excelName: 'Enhertu 100 mg',
     stockCode: '51111717000030',
     fallbackName: 'Enhertu 100 mg INJ'
+  },
+  {
+    excelName: 'Etoricoxib tablet (60 mg)',
+    stockCode: '51142153000007',
+    fallbackName: 'Etoricoxib SANDOZ 60mg tab (Arcoxia-SS)'
+  },
+  {
+    excelName: 'Neuronox vial 100 unit',
+    stockCode: '51152005000003',
+    fallbackName: 'Neuronox (Botox) (100 unit) Vial'
+  },
+  {
+    excelName: 'Halyx hyarulonic acid',
+    stockCode: 'MSP0007532',
+    fallbackName: "HALYX Hyarulonic Acid for Injection 40mg(1's)"
+  },
+  {
+    excelName: 'Oxelle โค้ดลงท้าย 4716',
+    stockCode: 'MSP0004716',
+    fallbackName: 'OXELLE Injectable Hyarulonic Acid (5ml)'
+  },
+  {
+    excelName: 'Oxelle',
+    stockCode: 'MSP0004716',
+    fallbackName: 'OXELLE Injectable Hyarulonic Acid (5ml)'
+  },
+  {
+    excelName: 'Lidocaine 10% cream 500g',
+    stockCode: '51142937000049',
+    fallbackName: 'Lidocaine 10% CREAM 500 g'
+  },
+  {
+    excelName: 'LHA La peel with brush (Set)',
+    stockCode: '53131613001189',
+    fallbackName: 'LHA LALA peel with brush (Set)'
+  },
+  {
+    excelName: 'Eucerin omega soothing lotion 250ml',
+    stockCode: '53131613001203',
+    fallbackName: 'EUC Omega Ato-Calming LOTION 250 mL'
+  },
+  {
+    excelName: 'Rejuran 2.7ml (2 Syringe/box) (โค้ดลงท้าย 0246)',
+    stockCode: '42294512000246',
+    fallbackName: 'Rejuran 2.7 ml inj สีดำ [BLACK](1 syringe)($)'
+  },
+  {
+    excelName: 'Rejuran 2.7ml (2 Syringe/box)',
+    stockCode: '42294512000246',
+    fallbackName: 'Rejuran 2.7 ml inj สีดำ [BLACK](1 syringe)($)'
+  },
+  {
+    excelName: 'Belotero REVIVE gel 20.0mg/ml box',
+    stockCode: '42294512000222',
+    fallbackName: 'Belotero Revive Gel 20.0 mg/ml'
   }
 ];
 

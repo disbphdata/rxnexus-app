@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2 } from 'lucide-react';
+import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2, History } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
 import {
@@ -18,13 +18,17 @@ interface DatabaseMaintenanceProps {
 }
 
 export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMaintenanceProps) {
-  const { bookings, language, spawnAlert, currentUser, loadAllBookings } = useApp();
+  const {
+    bookings,
+    language,
+    spawnAlert,
+    currentUser,
+    loadAllBookings,
+    allBookingsLoaded,
+    bookingsLiveCutoff,
+    ensureBookingsRange
+  } = useApp();
 
-  // Maintenance works on old records (archive, image cleanup), so it needs every booking.
-  // This reads the whole bookings collection, but only when an Admin opens this page.
-  useEffect(() => {
-    loadAllBookings();
-  }, [loadAllBookings]);
   const [isProcessing, setIsProcessing] = useState(false);
 
   // Monthly archive states
@@ -32,6 +36,16 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1);
   const [isImporting, setIsImporting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+
+  // Load only the specific selected archive month if older than the live 30-day window.
+  useEffect(() => {
+    const ym = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+    const monthStart = `${ym}-01`;
+    if (monthStart < bookingsLiveCutoff) {
+      const lastDay = new Date(selectedYear, selectedMonth, 0).getDate();
+      ensureBookingsRange(monthStart, `${ym}-${String(lastDay).padStart(2, '0')}`);
+    }
+  }, [selectedYear, selectedMonth, bookingsLiveCutoff, ensureBookingsRange]);
 
   // Keep record, clear old prescriptionImage states
   const [clearImageMonths, setClearImageMonths] = useState<1 | 2 | 3>(1);
@@ -443,19 +457,44 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
       {currentUser?.role === 'Admin' && <ExcelImportPanel onEditInBookingForm={onEditInBookingForm} />}
 
       <div className="bg-white p-6 md:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
-        <div className="flex items-center gap-4">
-          <div className="p-3 bg-red-50 text-red-600 rounded-xl">
-            <Database className="w-6 h-6" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="p-3 bg-red-50 text-red-600 rounded-xl shrink-0">
+              <Database className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-800 tracking-tight">
+                {language === 'TH' ? 'การจัดการฐานข้อมูลและพื้นที่เก็บรูป (Database & Storage Maintenance)' : 'Database & Image Storage Maintenance'}
+              </h2>
+              <p className="text-sm text-slate-500 mt-1">
+                {language === 'TH'
+                  ? 'เก็บรูปบน Firebase Storage (URL) ล้างเฉพาะรูปเก่าโดยคงประวัติการจองครบถ้วน และสำรองข้อมูลรายเดือน'
+                  : 'Store prescription images via Firebase Storage URLs, clear old images while keeping records intact, and backup monthly.'}
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-800 tracking-tight">
-              {language === 'TH' ? 'การจัดการฐานข้อมูลและพื้นที่เก็บรูป (Database & Storage Maintenance)' : 'Database & Image Storage Maintenance'}
-            </h2>
-            <p className="text-sm text-slate-500 mt-1">
-              {language === 'TH'
-                ? 'เก็บรูปบน Firebase Storage (URL) ล้างเฉพาะรูปเก่าโดยคงประวัติการจองครบถ้วน และสำรองข้อมูลรายเดือน'
-                : 'Store prescription images via Firebase Storage URLs, clear old images while keeping records intact, and backup monthly.'}
-            </p>
+
+          <div className="flex flex-col items-start sm:items-end gap-1.5 shrink-0">
+            {allBookingsLoaded ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {language === 'TH' ? 'โหลดประวัติทั้งหมด (>30 วัน) แล้ว' : 'Full History Loaded'}
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => loadAllBookings()}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5" />
+                {language === 'TH' ? 'โหลดประวัติทั้งหมด (>30 วัน)' : 'Load Full History (>30d)'}
+              </button>
+            )}
+            <span className="text-[11px] text-slate-400">
+              {allBookingsLoaded
+                ? (language === 'TH' ? 'แสดงครบทุกช่วงเวลาแล้ว' : 'Showing all historical records')
+                : (language === 'TH' ? `ปัจจุบันโหลดตั้งแต่ ${bookingsLiveCutoff} ถึงอนาคต (ประหยัด Read)` : `Currently synced from ${bookingsLiveCutoff} onward`)}
+            </span>
           </div>
         </div>
 
