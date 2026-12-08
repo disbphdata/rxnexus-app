@@ -3,6 +3,8 @@ import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDocFromServer,
   type Firestore
@@ -20,6 +22,12 @@ function createFirestoreInstance(): Firestore {
         {
           experimentalForceLongPolling: true,
           ignoreUndefinedProperties: true,
+          // Keep a local IndexedDB cache so a page reload / re-login resumes
+          // listeners from cache instead of re-reading every document from the
+          // server (each re-read counts against the free daily read quota).
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
         },
         firebaseConfig.firestoreDatabaseId
       );
