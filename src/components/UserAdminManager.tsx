@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp, useAdminFeed } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
 import { User, UserRole } from '../types';
 import { Shield, Plus, Trash2, Edit2, Lock, Check, Database } from 'lucide-react';
@@ -79,11 +79,7 @@ export default function UserAdminManager() {
   const [editRoles, setEditRoles] = useState<UserRole[]>([]);
   const [editErrorMsg, setEditErrorMsg] = useState('');
 
-  useEffect(() => {
-    if (isAdmin) {
-      fetchUsers();
-    }
-  }, [currentUser]);
+  useAdminFeed('users', 'logs');
 
   if (!isAdmin) {
     return (

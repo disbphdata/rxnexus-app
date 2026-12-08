@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { useApp } from '../context/AppContext';
+import { useApp, useAdminFeed } from '../context/AppContext';
 import {
   Booking,
   BookingMedication,
@@ -1174,6 +1174,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
     resolveAdminDuplicateCase,
     clearAdminDuplicateCases
   } = useApp();
+  useAdminFeed('logs');
 
   const [parsedRows, setParsedRows] = useState<ParsedExcelRow[]>(() => {
     try {

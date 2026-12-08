@@ -111,4 +111,5 @@ async function testConnection(retryCount = 0) {
     }
   }
 }
-void testConnection();
+// Startup connection test removed: it cost one server read on every page load.
+// Call testConnection() manually when debugging.

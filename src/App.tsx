@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useDeferredValue, useCallback } from 'react';
-import { AppProvider, useApp } from './context/AppContext';
+import { AppProvider, useApp, useAdminFeed } from './context/AppContext';
 import { i18n } from './lib/i18n';
 import BookingForm from './components/BookingForm';
 import DataTable from './components/DataTable';
@@ -59,11 +59,6 @@ function DashboardLayout() {
     adminDuplicateCases
   } = useApp();
 
-  useEffect(() => {
-    if (currentUser?.role === 'Admin') {
-      fetchUsers();
-    }
-  }, [currentUser]);
 
   const formatDateToDMY = (dateStr: string): string => {
     if (!dateStr) return '';
@@ -806,10 +801,7 @@ function DashboardLayout() {
 function AuditLogsDashboard() {
   const { logs, language, fetchLogs } = useApp();
   const t = i18n[language];
-
-  useEffect(() => {
-    fetchLogs();
-  }, []);
+  useAdminFeed('logs');
 
   return (
     <div className="space-y-6">
