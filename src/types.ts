@@ -141,6 +141,12 @@ export interface Booking {
   medications: BookingMedication[];
   totalAmount: number;
   prescriptionImage: string; // Firebase Storage URL or compressed JPEG base64
+  /** Server time of the last write, as epoch ms in the app (Firestore Timestamp in the database). */
+  updatedAt?: number;
+  /** Soft delete: hidden everywhere in the app, kept in the database. */
+  deleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
   imageClearedAt?: string;
   imageClearedBy?: string;
   regimen?: string;

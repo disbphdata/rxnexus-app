@@ -2,7 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2, History } from 'lucide-react';
 import { db } from '../lib/firebase';
-import { deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc } from 'firebase/firestore';
+import { setDoc, updateDoc, softDeleteBooking } from '../lib/firestoreWrites';
+import { backupMany, isBackupEnabled } from '../lib/supabaseBackup';
 import {
   isStorageUrl,
   isBase64Image,
@@ -26,8 +28,36 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
     loadAllBookings,
     allBookingsLoaded,
     bookingsLiveCutoff,
-    ensureBookingsRange
+    ensureBookingsRange,
+    drugs,
+    owingMeds
   } = useApp();
+
+  // Supabase backup of what is already loaded on this screen (costs no Firestore reads).
+  const [isBackingUp, setIsBackingUp] = useState(false);
+  const [backupResult, setBackupResult] = useState<string>('');
+  const runSupabaseBackup = async () => {
+    if (!isBackupEnabled()) {
+      setBackupResult(language === 'TH' ? 'ยังไม่ได้ตั้งค่า Supabase (supabase-config.json)' : 'Supabase is not configured (supabase-config.json)');
+      return;
+    }
+    setIsBackingUp(true);
+    setBackupResult('');
+    try {
+      const nb = await backupMany('bookings', bookings as any);
+      const nd = await backupMany('drugs', drugs as any);
+      const no = await backupMany('owing_meds', owingMeds as any);
+      setBackupResult(
+        language === 'TH'
+          ? `สำรองแล้ว: ใบจอง ${nb}, ยา ${nd}, ยาค้างจ่าย ${no} รายการ`
+          : `Backed up: ${nb} bookings, ${nd} drugs, ${no} owing records`
+      );
+    } catch (err: any) {
+      setBackupResult((language === 'TH' ? 'สำรองไม่สำเร็จ: ' : 'Backup failed: ') + (err?.message || String(err)));
+    } finally {
+      setIsBackingUp(false);
+    }
+  };
 
   const [isProcessing, setIsProcessing] = useState(false);
 
@@ -37,7 +67,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
   const [isImporting, setIsImporting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
-  // Load only the specific selected archive month if older than the live 30-day window.
+  // Load only the specific selected archive month if older than the live 90-day window.
   useEffect(() => {
     const ym = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
     const monthStart = `${ym}-01`;
@@ -428,7 +458,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
         if (isStorageUrl(b.prescriptionImage)) {
           await deletePrescriptionFromStorage(b.prescriptionImage);
         }
-        await deleteDoc(doc(db, 'bookings', b.id));
+        await softDeleteBooking(b.id, currentUser?.name || 'Admin', { clearImage: true });
         successCount++;
       }
 
@@ -478,7 +508,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
             {allBookingsLoaded ? (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                {language === 'TH' ? 'โหลดประวัติทั้งหมด (>30 วัน) แล้ว' : 'Full History Loaded'}
+                {language === 'TH' ? 'โหลดประวัติทั้งหมด (>90 วัน) แล้ว' : 'Full History Loaded'}
               </span>
             ) : (
               <button
@@ -487,7 +517,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
                 className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-bold transition-colors cursor-pointer"
               >
                 <History className="w-3.5 h-3.5" />
-                {language === 'TH' ? 'โหลดประวัติทั้งหมด (>30 วัน)' : 'Load Full History (>30d)'}
+                {language === 'TH' ? 'โหลดประวัติทั้งหมด (>90 วัน)' : 'Load Full History (>90d)'}
               </button>
             )}
             <span className="text-[11px] text-slate-400">
@@ -496,6 +526,34 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
                 : (language === 'TH' ? `ปัจจุบันโหลดตั้งแต่ ${bookingsLiveCutoff} ถึงอนาคต (ประหยัด Read)` : `Currently synced from ${bookingsLiveCutoff} onward`)}
             </span>
           </div>
+        </div>
+
+        {/* Supabase backup copy */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-emerald-50/40 p-4 rounded-2xl border border-emerald-200/80">
+          <div className="text-xs text-slate-600 space-y-1">
+            <p className="font-bold text-slate-800">
+              {language === 'TH' ? 'สำรองข้อมูลไป Supabase' : 'Supabase backup'}
+              <span className={`ml-2 px-2 py-0.5 rounded-md text-[10px] ${isBackupEnabled() ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                {isBackupEnabled() ? (language === 'TH' ? 'เปิดอยู่' : 'On') : (language === 'TH' ? 'ยังไม่ตั้งค่า' : 'Not configured')}
+              </span>
+            </p>
+            <p>
+              {language === 'TH'
+                ? 'ทุกการบันทึก/แก้ไขจะส่งสำเนาไป Supabase อัตโนมัติ (ไม่รวมรูปใบสั่งยาและรหัสผ่าน) ปุ่มนี้ใช้สำรองข้อมูลที่โหลดอยู่ในหน้านี้ทั้งหมดครั้งเดียว ไม่กิน Read ของ Firestore เพิ่ม ถ้าต้องการสำรองประวัติทั้งหมด ให้กด "โหลดประวัติทั้งหมด" ก่อน'
+                : 'Every save is copied to Supabase automatically (no prescription images or passwords). This button copies everything already loaded here, with no extra Firestore reads. Load full history first to include it.'}
+            </p>
+            {backupResult && <p className="font-semibold text-slate-700">{backupResult}</p>}
+          </div>
+          <button
+            type="button"
+            disabled={isBackingUp}
+            onClick={runSupabaseBackup}
+            className="shrink-0 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+          >
+            {isBackingUp
+              ? (language === 'TH' ? 'กำลังสำรอง...' : 'Backing up...')
+              : (language === 'TH' ? `สำรองข้อมูลที่โหลดอยู่ (${bookings.length} ใบจอง)` : `Back up loaded data (${bookings.length} bookings)`)}
+          </button>
         </div>
 
         {/* Live Cloud Image & Storage Breakdown */}

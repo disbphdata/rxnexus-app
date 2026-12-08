@@ -1,7 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useMemo, useCallback } from 'react';
 import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
-import { collection, doc, setDoc, getDocs, onSnapshot, query, orderBy, limit, where, deleteDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, orderBy, limit, where, Timestamp } from 'firebase/firestore';
+import { setDoc, updateDoc, deleteDoc, softDeleteBooking, CATALOG_META_ID, bumpCatalogVersion } from '../lib/firestoreWrites';
+import { loadLocalBookings, saveLocalBookings } from '../lib/bookingStore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { preparePrescriptionImageForSave, deletePrescriptionFromStorage, isStorageUrl } from '../utils/prescriptionStorage';
 
@@ -82,6 +85,8 @@ interface AppContextType {
   loadAllBookings: () => void;
   /** True once full historical bookings (> BOOKINGS_LIVE_DAYS) have been loaded via loadAllBookings. */
   allBookingsLoaded: boolean;
+  /** Start reading all users or recent logs (Admin pages). Returns a function that stops it. */
+  subscribeAdminFeed: (kind: 'users' | 'logs') => () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -92,32 +97,78 @@ export const useApp = () => {
   return context;
 };
 
+/** Keep all users / recent logs loaded while the calling component is on screen (Admin only). */
+export const useAdminFeed = (...kinds: Array<'users' | 'logs'>) => {
+  const { subscribeAdminFeed } = useApp();
+  const key = kinds.join(',');
+  useEffect(() => {
+    const stops = kinds.map((k) => subscribeAdminFeed(k));
+    return () => stops.forEach((stop) => stop());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, subscribeAdminFeed]);
+};
+
 // Max number of recent system logs the Admin dashboard keeps in sync.
-const LOGS_LISTEN_LIMIT = 300;
+const LOGS_LISTEN_LIMIT = 100;
 // Bookings with dateOfUse within this many days back (and all future ones) stay in sync.
 // Older bookings are only read when the calendar, a report, or a search needs them.
-const BOOKINGS_LIVE_DAYS = 30;
+const BOOKINGS_LIVE_DAYS = 90;
+// Re-ask for changes this far before the last one seen, to be safe against clock edges.
+const BOOKINGS_SYNC_MARGIN_MS = 2 * 60 * 1000;
+// Local booking copies are kept per Firestore database.
+const bookingsStoreScope = String((firebaseConfig as any).firestoreDatabaseId || (firebaseConfig as any).projectId || 'default');
 
-// Cache drugs catalog in localStorage so staff logins & page opens avoid re-reading 450+ docs every time.
-const DRUGS_CACHE_KEY = 'rxnexus_drugs_cache_v1';
-const DRUGS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const toMillis = (v: any): number | undefined => {
+  if (v == null) return undefined;
+  if (typeof v === 'number') return v;
+  if (typeof v.toMillis === 'function') return v.toMillis();
+  if (typeof v === 'string') {
+    const t = Date.parse(v);
+    return isNaN(t) ? undefined : t;
+  }
+  return undefined;
+};
 
-const readDrugsCache = (): { items: Drug[]; fresh: boolean } | null => {
+/** Firestore data -> Booking with plain values (updatedAt as epoch ms) safe to keep in IndexedDB. */
+const normalizeBooking = (data: any, id: string): Booking => {
+  const b = { ...(data || {}), id } as Booking;
+  const ms = toMillis((data || {}).updatedAt);
+  if (ms === undefined) delete (b as any).updatedAt;
+  else b.updatedAt = ms;
+  return b;
+};
+
+// Drugs catalog is kept in localStorage together with the catalog version it was read at.
+// A small version document (drugs/catalog-meta) changes whenever any drug changes, so a device
+// re-reads the whole catalog only when it really changed.
+const DRUGS_CACHE_KEY = 'rxnexus_drugs_cache_v2';
+// Used only until the version document exists (first deploy).
+const DRUGS_CACHE_TTL_MS = 30 * 60 * 1000;
+
+const readDrugsCache = (): { items: Drug[]; fresh: boolean; version: number | null; ownEdit: boolean } | null => {
   try {
     const raw = localStorage.getItem(DRUGS_CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { savedAt?: number; items?: Drug[] };
+    const parsed = JSON.parse(raw) as { savedAt?: number; version?: number | null; items?: Drug[]; ownEdit?: boolean };
     if (!Array.isArray(parsed?.items)) return null;
     const fresh = typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt < DRUGS_CACHE_TTL_MS;
-    return { items: parsed.items, fresh };
+    return {
+      items: parsed.items,
+      fresh,
+      version: typeof parsed.version === 'number' ? parsed.version : null,
+      ownEdit: parsed.ownEdit === true,
+    };
   } catch {
     return null;
   }
 };
 
-const writeDrugsCache = (items: Drug[]) => {
+// ownEdit = this device just changed the catalog itself and already holds the result, so the
+// next version bump does not need a re-read.
+const writeDrugsCache = (items: Drug[], version: number | null, ownEdit = false) => {
   try {
-    localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), items }));
+    localStorage.removeItem('rxnexus_drugs_cache_v1');
+    localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), version, items, ownEdit }));
   } catch {
     // Ignore storage quota errors
   }
@@ -152,18 +203,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [bookingsLiveCutoff] = useState<string>(computeBookingsCutoff);
   const [allBookingsLoaded, setAllBookingsLoaded] = useState(false);
   const olderListenersRef = useRef<Map<string, () => void>>(new Map());
+  const liveBookingMapRef = useRef<Map<string, Booking>>(new Map());
   const bookings = useMemo(() => {
     const groups = Object.values(olderBookingGroups);
-    if (groups.length === 0) return liveBookings;
+    if (groups.length === 0) return liveBookings.filter((b) => !b.deleted);
     const byId = new Map<string, Booking>();
     (groups as Booking[][]).forEach((g) => g.forEach((b) => byId.set(b.id, b)));
     liveBookings.forEach((b) => byId.set(b.id, b)); // live data wins
-    const merged = Array.from(byId.values());
+    const merged = Array.from(byId.values()).filter((b) => !b.deleted);
     merged.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     return merged;
   }, [liveBookings, olderBookingGroups]);
   const [drugs, setDrugs] = useState<Drug[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
+  // All users (only while an admin page needs them) or, otherwise, just users awaiting approval.
+  const [allUsers, setAllUsers] = useState<User[] | null>(null);
+  const [pendingUsers, setPendingUsers] = useState<User[]>([]);
+  const users = allUsers ?? pendingUsers;
   const [logs, setLogs] = useState<SystemLog[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [owingMeds, setOwingMeds] = useState<OwingMedication[]>([]);
@@ -284,17 +339,21 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const updateDrugsStateAndCache = useCallback((updater: (prev: Drug[]) => Drug[]) => {
     setDrugs((prev) => {
       const next = updater(prev);
-      writeDrugsCache(next);
+      writeDrugsCache(next, readDrugsCache()?.version ?? null, true);
       return next;
     });
   }, []);
 
   // Empty dummy fetch functions for backward compatibility without breaking existing caller interfaces
   const fetchBookings = async () => {};
+  // Latest catalog version seen from drugs/catalog-meta (null = not known yet / not created yet).
+  const catalogVersionRef = useRef<number | null>(null);
   const fetchDrugs = useCallback(async (force = false) => {
     if (!currentUser) return;
     const cached = readDrugsCache();
-    if (!force && cached && cached.fresh) {
+    const known = catalogVersionRef.current;
+    const cacheMatches = !!cached && (known !== null ? cached.version === known : cached.fresh || cached.version !== null);
+    if (!force && cached && cacheMatches) {
       setDrugs(cached.items);
       return;
     }
@@ -310,8 +369,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         const snap = await getDocs(collection(db, 'drugs'));
         const list: Drug[] = [];
         const seenDrugIds = new Set<string>();
+        let version: number | null = catalogVersionRef.current;
         snap.forEach((docSnap) => {
-          const raw = docSnap.data() as Drug;
+          const raw = docSnap.data() as Drug & { isCatalogMeta?: boolean; version?: any };
+          if (docSnap.id === CATALOG_META_ID || raw.isCatalogMeta) {
+            version = toMillis(raw.version) ?? version;
+            return;
+          }
           const resolvedId = docSnap.id || raw.id;
           if (resolvedId && !seenDrugIds.has(resolvedId)) {
             seenDrugIds.add(resolvedId);
@@ -319,7 +383,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
         });
         setDrugs(list);
-        writeDrugsCache(list);
+        writeDrugsCache(list, version);
       } catch (error) {
         if (isQuotaExceededError(error)) {
           notifyQuotaExceeded();
@@ -341,246 +405,99 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   // Connect to Firestore collections in real-time using onSnapshot listeners
   useEffect(() => {
     if (currentUser) {
-      // Clean up legacy d-1 to d-10 drugs as requested by user (once per browser, not on every login)
-      if (localStorage.getItem('rxnexus_legacy_drugs_cleaned') !== '1') {
-        const legacyIds = ['d-1', 'd-2', 'd-3', 'd-4', 'd-5', 'd-6', 'd-7', 'd-8', 'd-9', 'd-10'];
-        Promise.allSettled(legacyIds.map((id) => deleteDoc(doc(db, 'drugs', id)))).then(() => {
-          localStorage.setItem('rxnexus_legacy_drugs_cleaned', '1');
-        });
-      }
+      // 1. Bookings: show the copy saved on this device at once, then ask Firestore only for
+      //    bookings changed since the last change this device saw (delta sync). A new device
+      //    reads the live window (BOOKINGS_LIVE_DAYS back + future) once.
+      let bookingsCancelled = false;
+      let unsubBookingsDelta = () => {};
+      let deltaStartedAt = 0;
+      let hiddenSince = 0;
+      let lastSyncMs = 0;
+      const liveMap = liveBookingMapRef.current;
+      liveMap.clear();
 
-      // 1. Real-time Bookings sync (only recent + future bookings, to save read quota)
-      const qBookings = query(collection(db, 'bookings'), where('dateOfUse', '>=', bookingsLiveCutoff));
-      const unsubBookings = onSnapshot(qBookings, (snap) => {
-        snap.docChanges().forEach((change) => {
-          const b = change.doc.data() as Booking;
+      const handleBookingChange = (b: Booking, changeType: 'added' | 'modified') => {
 
-          // Track and trigger Date Rollover alerts dynamically
-          const currentRolloverTime = b.rolloverStatus?.rolledOverAt || '';
-          const prevRolloverTime = prevRolloverTimeRef.current[b.id] || '';
-          prevRolloverTimeRef.current[b.id] = currentRolloverTime;
+        // Track and trigger Date Rollover alerts dynamically
+        const currentRolloverTime = b.rolloverStatus?.rolledOverAt || '';
+        const prevRolloverTime = prevRolloverTimeRef.current[b.id] || '';
+        prevRolloverTimeRef.current[b.id] = currentRolloverTime;
 
-          if (currentRolloverTime && currentRolloverTime !== prevRolloverTime) {
-            const rolledSecs = new Date(currentRolloverTime).getTime();
-            const diffMs = Math.abs(Date.now() - rolledSecs);
-            if (diffMs < 60000) {
-              const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
-              const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
-              const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-              
-              const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
-              const isThai = langPref === 'TH';
-
-              const medsSummary = (b.medications || []).map(m => `${m.drugName} x${m.quantity}`).join(', ');
-              const origDateStr = formatDateToDMY(b.rolloverStatus?.originalDateOfUse || (b.rolloverStatus as any)?.originalDate || '');
-              const newDateStr = formatDateToDMY(b.dateOfUse);
-
-              if (isPharmacist || isAdmin) {
-                const alertMsg = isThai
-                  ? `⚠️ เลื่อนวันให้ยา (Rollover): ${b.patientName} (HN: ${b.hn}) จาก ${origDateStr} ➡️ ${newDateStr} | ยา: ${medsSummary} | เหตุผล: ${b.rolloverStatus?.reason || '-'} | ผู้แจ้ง: ${b.rolloverStatus?.notifyingNurse || '-'}`
-                  : `⚠️ Date Rollover: ${b.patientName} (HN: ${b.hn}) ${origDateStr} -> ${newDateStr} | Meds: ${medsSummary} | Reason: ${b.rolloverStatus?.reason || 'n/a'} | By: ${b.rolloverStatus?.notifyingNurse || 'n/a'}`;
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              } else if (isClerk) {
-                const alertMsg = isThai
-                  ? `⚠️ แจ้งเตือนคลังยา - เลื่อนวันใช้ยา (Rollover): ${b.patientName} (HN: ${b.hn}) จาก ${origDateStr} ➡️ ${newDateStr} | รายการยา: ${medsSummary} | เหตุผล: ${b.rolloverStatus?.reason || '-'} (${b.rolloverStatus?.notifyingNurse || '-'})`
-                  : `⚠️ Stock Alert - Queue Rollover: ${b.patientName} (HN: ${b.hn}) moved ${origDateStr} -> ${newDateStr} | Meds: ${medsSummary} | Reason: ${b.rolloverStatus?.reason || 'n/a'}`;
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              }
-            }
-          }
-
-          if (change.type === 'added') {
-            const currentStatus = b.pharmacistVerification?.status || 'Pending';
-            prevVerificationStatusRef.current[b.id] = currentStatus;
-
-            const currentClerkStatus = b.clerkVerification?.status || 'Pending';
-            prevClerkStatusRef.current[b.id] = currentClerkStatus;
-
-            prevHoldStatusRef.current[b.id] = !!b.holdStatus?.isHeld;
-            prevCancelRequestRef.current[b.id] = b.cancelStatus?.isRequested === true;
-            prevCancelApprovedRef.current[b.id] = b.cancelStatus?.approved === true;
-            prevReverifyRequestRef.current[b.id] = b.pharmacistVerification?.resubmittedAt || '';
-            prevStockVerifyStatusRef.current[b.id] = b.stockVerification?.status || 'Pending';
-
-            const createdSecs = new Date(b.createdAt).getTime();
-            // 60-second absolute skew tolerance to guarantee real-time alerts show up
-            const diffMs = Math.abs(Date.now() - createdSecs);
-            if (diffMs < 60000) {
-              // Alert Pharmacist, Pharmacist Assistant, Pharmacy Stock Clerk, and Admin on new booking
-              const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
-              const isAssistant = currentUser?.role === 'Pharmacist Assistant' || currentUser?.roles?.includes('Pharmacist Assistant');
-              const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
-              const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-              
-              if (isPharmacist || isAssistant || isClerk || isAdmin) {
-                const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
-                const isThai = langPref === 'TH';
-                const medsSummary = (b.medications || []).map(m => `${m.drugName} x${m.quantity}`).join(', ');
-                const alertMsg = isThai
-                  ? `🔔 มีการจองยาใหม่เข้ามา: ${b.patientName} (HN: ${b.hn}) ใช้ยาวันที่ ${formatDateToDMY(b.dateOfUse)}${b.pharmacyLocation ? ` [${b.pharmacyLocation}]` : ''} | ยา: ${medsSummary}`
-                  : `🔔 New booking: ${b.patientName} (HN: ${b.hn}) for ${formatDateToDMY(b.dateOfUse)}${b.pharmacyLocation ? ` [${b.pharmacyLocation}]` : ''} | Meds: ${medsSummary}`;
-                
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              }
-            }
+        if (currentRolloverTime && currentRolloverTime !== prevRolloverTime) {
+          const rolledSecs = new Date(currentRolloverTime).getTime();
+          const diffMs = Math.abs(Date.now() - rolledSecs);
+          if (diffMs < 60000) {
+            const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
+            const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
             
-            // Check for recently verified by pharmacist (for stock clerk offline sync)
-            if (currentStatus === 'Verified' && b.pharmacistVerification?.verifiedAt) {
-              const verifiedSecs = new Date(b.pharmacistVerification.verifiedAt).getTime();
-              const diffMsVerified = Math.abs(Date.now() - verifiedSecs);
-              
-              if (diffMsVerified < 60000) {
-                const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
-                const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-                if (isClerk || isAdmin) {
-                  const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
-                  const isThai = langPref === 'TH';
-                  const alertMsg = isThai
-                    ? `✅ ห้องยาตรวจสอบรายการเรียบร้อย: มีการตรวจสอบรายการยาจองของคนไข้ HN: ${b.hn} (${b.patientName}) เรียบร้อยแล้ว ให้ดำเนินการต่อได้`
-                    : `Pharmacist verified booking: Patient HN: ${b.hn} (${b.patientName}) verified successfully. Please proceed with stock preparation.`;
-                  
-                  spawnAlert(alertMsg, 'success', b.id, b.hn);
-                }
-              }
-            }
-
-            // Check for recently verified by clerk (for nurse/doctor offline sync)
-            if (currentClerkStatus === 'Ready-to-use' && b.clerkVerification?.verifiedAt) {
-              const verifiedSecs = new Date(b.clerkVerification.verifiedAt).getTime();
-              const diffMsVerified = Math.abs(Date.now() - verifiedSecs);
-              
-              if (diffMsVerified < 60000) {
-                const isNurse = currentUser?.role === 'Nurse' || currentUser?.roles?.includes('Nurse');
-                const isDoctor = currentUser?.role === 'Doctor' || currentUser?.roles?.includes('Doctor');
-                const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-                if (isNurse || isDoctor || isAdmin) {
-                  const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
-                  const isThai = langPref === 'TH';
-                  const alertMsg = isThai
-                    ? `📦 คลังยาเตรียมเวชภัณฑ์เสร็จสิ้น: ของคนไข้ HN: ${b.hn} (${b.patientName}) พร้อมนำไปใช้งานแล้ว`
-                    : `Warehouse completed preparation: Patient HN: ${b.hn} (${b.patientName}) stock is ready. Please proceed with administration.`;
-                  
-                  spawnAlert(alertMsg, 'success', b.id, b.hn);
-                }
-              }
-            }
-          }
-          if (change.type === 'modified') {
-            const prevStatus = prevVerificationStatusRef.current[b.id];
-            const currentStatus = b.pharmacistVerification?.status || 'Pending';
-            prevVerificationStatusRef.current[b.id] = currentStatus;
-
-            const prevClerkStatus = prevClerkStatusRef.current[b.id];
-            const currentClerkStatus = b.clerkVerification?.status || 'Pending';
-            prevClerkStatusRef.current[b.id] = currentClerkStatus;
-
             const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
             const isThai = langPref === 'TH';
 
-            // 1. Alert for Pharmacist Verification Rejected
-            if (prevStatus !== 'Rejected' && currentStatus === 'Rejected') {
-              const isCreator = currentUser?.name === b.staff?.creatorName || currentUser?.id === b.staff?.creatorId;
-              const isNurseOrDoctor = currentUser?.role === 'Nurse' || currentUser?.role === 'Doctor' || currentUser?.role === 'Admin';
-              
-              if (isCreator || isNurseOrDoctor) {
-                const reasonText = b.pharmacistVerification?.rejectionReason || (isThai ? 'ข้อมูลยาไม่ถูกต้อง' : 'Invalid data');
-                const noteText = b.pharmacistVerification?.rejectionNote ? ` (${b.pharmacistVerification.rejectionNote})` : '';
-                const alertMsg = isThai
-                  ? `❌ รายการจองยาไม่ผ่านการ Verify: ใบจอง ${b.id} (HN: ${b.hn} - ${b.patientName}) เหตุผล: ${reasonText}${noteText} โดย ${b.pharmacistVerification?.rejectedBy || 'เภสัชกร'} - คลิกเพื่อแก้ไขและส่งจองใหม่`
-                  : `❌ Verification Not Approved: Order ${b.id} (HN: ${b.hn} - ${b.patientName}) was rejected! Reason: ${reasonText}${noteText}. Click to edit and re-book.`;
-                
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              }
-            }
-
-            // 2. Alert for Resubmission after rejection (Re-verify requested)
-            const currentResubmitTime = b.pharmacistVerification?.resubmittedAt || '';
-            const prevResubmitTime = prevReverifyRequestRef.current[b.id] || '';
-            prevReverifyRequestRef.current[b.id] = currentResubmitTime;
-
-            if (currentResubmitTime && currentResubmitTime !== prevResubmitTime && b.pharmacistVerification?.reverifyRequested) {
-              const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
-              const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-              if (isPharmacist || isAdmin) {
-                const alertMsg = isThai
-                  ? `🔔 ผู้ใช้แก้ไขรายการจองยาแล้ว (HN: ${b.hn} - ${b.patientName}): ข้อมูลกลับมาที่แดชบอร์ด รอกด Re-verify ทบทวนรายการใหม่`
-                  : `🔔 Re-submitted Order (HN: ${b.hn} - ${b.patientName}): Updated on dashboard, pending Pharmacist Re-verify.`;
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              }
-            }
-
             const medsSummary = (b.medications || []).map(m => `${m.drugName} x${m.quantity}`).join(', ');
+            const origDateStr = formatDateToDMY(b.rolloverStatus?.originalDateOfUse || (b.rolloverStatus as any)?.originalDate || '');
+            const newDateStr = formatDateToDMY(b.dateOfUse);
 
-            // 2.5 Alert for Hold Status Activated (Notify Stock Clerk, Pharmacist, Admin)
-            const prevHeld = prevHoldStatusRef.current[b.id] || false;
-            const currHeld = b.holdStatus?.isHeld === true;
-            prevHoldStatusRef.current[b.id] = currHeld;
-
-            if (!prevHeld && currHeld) {
-              const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
-              const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
-              const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-              if (isClerk || isPharmacist || isAdmin) {
-                const nurseLabel = b.holdStatus?.notifyingNurse || (b.holdStatus as any)?.notifiedNurse || '-';
-                const alertMsg = isThai
-                  ? `⏸️ แจ้งเตือน Hold ยา: ${b.patientName} (HN: ${b.hn}) | ยา: ${medsSummary} | เหตุผล: ${b.holdStatus?.reason || '-'} | ผู้แจ้ง: ${nurseLabel}`
-                  : `⏸️ Medication HELD: ${b.patientName} (HN: ${b.hn}) | Meds: ${medsSummary} | Reason: ${b.holdStatus?.reason || 'n/a'} | By: ${nurseLabel}`;
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              }
-            }
-
-            // 3. Alert for Cancel Request (Notify Pharmacist, Admin, AND Pharmacy Stock Clerk)
-            const isCancelReq = b.cancelStatus?.isRequested === true;
-            const prevCancelReq = prevCancelRequestRef.current[b.id] || false;
-            prevCancelRequestRef.current[b.id] = isCancelReq;
-
-            if (isCancelReq && !prevCancelReq) {
-              const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
-              const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
-              const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-              if (isPharmacist || isClerk || isAdmin) {
-                const alertMsg = isThai
-                  ? `🚫 มีคำขอยกเลิกจองยา: ${b.patientName} (HN: ${b.hn}) | ยา: ${medsSummary} | เหตุผล: ${b.cancelStatus?.reason || 'ไม่ระบุ'} | ผู้ขอยกเลิก: ${b.cancelStatus?.requestedByName || 'Staff'}`
-                  : `🚫 Cancellation Requested: ${b.patientName} (HN: ${b.hn}) | Meds: ${medsSummary} | Reason: ${b.cancelStatus?.reason || 'n/a'} | By: ${b.cancelStatus?.requestedByName || 'Staff'}`;
-                spawnAlert(alertMsg, 'info', b.id, b.hn);
-              }
-            }
-
-            // 4. Alert for Cancel Approved (Notify all relevant roles including Stock Clerk with patient, HN, meds)
-            const isCancelApproved = b.cancelStatus?.approved === true;
-            const prevCancelAppr = prevCancelApprovedRef.current[b.id] || false;
-            prevCancelApprovedRef.current[b.id] = isCancelApproved;
-
-            if (isCancelApproved && !prevCancelAppr) {
+            if (isPharmacist || isAdmin) {
               const alertMsg = isThai
-                ? `🔴 อนุมัติยกเลิกจองยาแล้ว: ${b.patientName} (HN: ${b.hn}) | ยา: ${medsSummary} | เหตุผล: ${b.cancelStatus?.reason || '-'} | ผู้ยกเลิก: ${b.cancelStatus?.requestedByName || '-'} (อนุมัติโดย ${b.cancelStatus?.reviewedBy || 'Admin'})`
-                : `🔴 Order Cancelled: ${b.patientName} (HN: ${b.hn}) | Meds: ${medsSummary} | Reason: ${b.cancelStatus?.reason || '-'} | Approved by ${b.cancelStatus?.reviewedBy || 'Admin'}.`;
+                ? `⚠️ เลื่อนวันให้ยา (Rollover): ${b.patientName} (HN: ${b.hn}) จาก ${origDateStr} ➡️ ${newDateStr} | ยา: ${medsSummary} | เหตุผล: ${b.rolloverStatus?.reason || '-'} | ผู้แจ้ง: ${b.rolloverStatus?.notifyingNurse || '-'}`
+                : `⚠️ Date Rollover: ${b.patientName} (HN: ${b.hn}) ${origDateStr} -> ${newDateStr} | Meds: ${medsSummary} | Reason: ${b.rolloverStatus?.reason || 'n/a'} | By: ${b.rolloverStatus?.notifyingNurse || 'n/a'}`;
+              spawnAlert(alertMsg, 'info', b.id, b.hn);
+            } else if (isClerk) {
+              const alertMsg = isThai
+                ? `⚠️ แจ้งเตือนคลังยา - เลื่อนวันใช้ยา (Rollover): ${b.patientName} (HN: ${b.hn}) จาก ${origDateStr} ➡️ ${newDateStr} | รายการยา: ${medsSummary} | เหตุผล: ${b.rolloverStatus?.reason || '-'} (${b.rolloverStatus?.notifyingNurse || '-'})`
+                : `⚠️ Stock Alert - Queue Rollover: ${b.patientName} (HN: ${b.hn}) moved ${origDateStr} -> ${newDateStr} | Meds: ${medsSummary} | Reason: ${b.rolloverStatus?.reason || 'n/a'}`;
               spawnAlert(alertMsg, 'info', b.id, b.hn);
             }
+          }
+        }
 
-            // 5. Alert for Stock Re-verification
-            const currentStockStatus = b.stockVerification?.status || 'Pending';
-            const prevStockStatus = prevStockVerifyStatusRef.current[b.id] || 'Pending';
-            prevStockVerifyStatusRef.current[b.id] = currentStockStatus;
+        if (changeType === 'added') {
+          const currentStatus = b.pharmacistVerification?.status || 'Pending';
+          prevVerificationStatusRef.current[b.id] = currentStatus;
 
-            if (prevStockStatus !== 'Verified' && currentStockStatus === 'Verified') {
-              const isNurse = currentUser?.role === 'Nurse' || currentUser?.roles?.includes('Nurse');
-              const isDoctor = currentUser?.role === 'Doctor' || currentUser?.roles?.includes('Doctor');
-              const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
-              const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
-              if (isNurse || isDoctor || isAdmin || isPharmacist) {
-                const alertMsg = isThai
-                  ? `📦 ฝ่ายคลังยาทวนสอบ Order Verify เรียบร้อย: รายการจองยาคนไข้ HN: ${b.hn} (${b.patientName}) ได้รับการ Re-verify จากคลังยาแล้ว`
-                  : `📦 Stock Re-verify Complete: Order for HN: ${b.hn} (${b.patientName}) has been re-verified by stock department.`;
-                spawnAlert(alertMsg, 'success', b.id, b.hn);
-              }
+          const currentClerkStatus = b.clerkVerification?.status || 'Pending';
+          prevClerkStatusRef.current[b.id] = currentClerkStatus;
+
+          prevHoldStatusRef.current[b.id] = !!b.holdStatus?.isHeld;
+          prevCancelRequestRef.current[b.id] = b.cancelStatus?.isRequested === true;
+          prevCancelApprovedRef.current[b.id] = b.cancelStatus?.approved === true;
+          prevReverifyRequestRef.current[b.id] = b.pharmacistVerification?.resubmittedAt || '';
+          prevStockVerifyStatusRef.current[b.id] = b.stockVerification?.status || 'Pending';
+
+          const createdSecs = new Date(b.createdAt).getTime();
+          // 60-second absolute skew tolerance to guarantee real-time alerts show up
+          const diffMs = Math.abs(Date.now() - createdSecs);
+          if (diffMs < 60000) {
+            // Alert Pharmacist, Pharmacist Assistant, Pharmacy Stock Clerk, and Admin on new booking
+            const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
+            const isAssistant = currentUser?.role === 'Pharmacist Assistant' || currentUser?.roles?.includes('Pharmacist Assistant');
+            const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            
+            if (isPharmacist || isAssistant || isClerk || isAdmin) {
+              const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
+              const isThai = langPref === 'TH';
+              const medsSummary = (b.medications || []).map(m => `${m.drugName} x${m.quantity}`).join(', ');
+              const alertMsg = isThai
+                ? `🔔 มีการจองยาใหม่เข้ามา: ${b.patientName} (HN: ${b.hn}) ใช้ยาวันที่ ${formatDateToDMY(b.dateOfUse)}${b.pharmacyLocation ? ` [${b.pharmacyLocation}]` : ''} | ยา: ${medsSummary}`
+                : `🔔 New booking: ${b.patientName} (HN: ${b.hn}) for ${formatDateToDMY(b.dateOfUse)}${b.pharmacyLocation ? ` [${b.pharmacyLocation}]` : ''} | Meds: ${medsSummary}`;
+              
+              spawnAlert(alertMsg, 'info', b.id, b.hn);
             }
-
-            if (prevStatus !== 'Verified' && currentStatus === 'Verified') {
-              // Only alert if the logged-in user is a Pharmacy Stock Clerk or Admin
+          }
+          
+          // Check for recently verified by pharmacist (for stock clerk offline sync)
+          if (currentStatus === 'Verified' && b.pharmacistVerification?.verifiedAt) {
+            const verifiedSecs = new Date(b.pharmacistVerification.verifiedAt).getTime();
+            const diffMsVerified = Math.abs(Date.now() - verifiedSecs);
+            
+            if (diffMsVerified < 60000) {
               const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
               const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
               if (isClerk || isAdmin) {
+                const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
+                const isThai = langPref === 'TH';
                 const alertMsg = isThai
                   ? `✅ ห้องยาตรวจสอบรายการเรียบร้อย: มีการตรวจสอบรายการยาจองของคนไข้ HN: ${b.hn} (${b.patientName}) เรียบร้อยแล้ว ให้ดำเนินการต่อได้`
                   : `Pharmacist verified booking: Patient HN: ${b.hn} (${b.patientName}) verified successfully. Please proceed with stock preparation.`;
@@ -588,13 +505,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
                 spawnAlert(alertMsg, 'success', b.id, b.hn);
               }
             }
+          }
 
-            if (prevClerkStatus !== 'Ready-to-use' && currentClerkStatus === 'Ready-to-use') {
-              // Only alert if logged-in user is Nurse, Doctor, or Admin
+          // Check for recently verified by clerk (for nurse/doctor offline sync)
+          if (currentClerkStatus === 'Ready-to-use' && b.clerkVerification?.verifiedAt) {
+            const verifiedSecs = new Date(b.clerkVerification.verifiedAt).getTime();
+            const diffMsVerified = Math.abs(Date.now() - verifiedSecs);
+            
+            if (diffMsVerified < 60000) {
               const isNurse = currentUser?.role === 'Nurse' || currentUser?.roles?.includes('Nurse');
               const isDoctor = currentUser?.role === 'Doctor' || currentUser?.roles?.includes('Doctor');
               const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
               if (isNurse || isDoctor || isAdmin) {
+                const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
+                const isThai = langPref === 'TH';
                 const alertMsg = isThai
                   ? `📦 คลังยาเตรียมเวชภัณฑ์เสร็จสิ้น: ของคนไข้ HN: ${b.hn} (${b.patientName}) พร้อมนำไปใช้งานแล้ว`
                   : `Warehouse completed preparation: Patient HN: ${b.hn} (${b.patientName}) stock is ready. Please proceed with administration.`;
@@ -603,15 +527,166 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
               }
             }
           }
-        });
-        const list: Booking[] = [];
-        snap.forEach((docSnap) => {
-          list.push(docSnap.data() as Booking);
-        });
-        // Sort bookings by id or createdAt descending
+        }
+        if (changeType === 'modified') {
+          const prevStatus = prevVerificationStatusRef.current[b.id];
+          const currentStatus = b.pharmacistVerification?.status || 'Pending';
+          prevVerificationStatusRef.current[b.id] = currentStatus;
+
+          const prevClerkStatus = prevClerkStatusRef.current[b.id];
+          const currentClerkStatus = b.clerkVerification?.status || 'Pending';
+          prevClerkStatusRef.current[b.id] = currentClerkStatus;
+
+          const langPref = localStorage.getItem('rxnexus_lang') || 'TH';
+          const isThai = langPref === 'TH';
+
+          // 1. Alert for Pharmacist Verification Rejected
+          if (prevStatus !== 'Rejected' && currentStatus === 'Rejected') {
+            const isCreator = currentUser?.name === b.staff?.creatorName || currentUser?.id === b.staff?.creatorId;
+            const isNurseOrDoctor = currentUser?.role === 'Nurse' || currentUser?.role === 'Doctor' || currentUser?.role === 'Admin';
+            
+            if (isCreator || isNurseOrDoctor) {
+              const reasonText = b.pharmacistVerification?.rejectionReason || (isThai ? 'ข้อมูลยาไม่ถูกต้อง' : 'Invalid data');
+              const noteText = b.pharmacistVerification?.rejectionNote ? ` (${b.pharmacistVerification.rejectionNote})` : '';
+              const alertMsg = isThai
+                ? `❌ รายการจองยาไม่ผ่านการ Verify: ใบจอง ${b.id} (HN: ${b.hn} - ${b.patientName}) เหตุผล: ${reasonText}${noteText} โดย ${b.pharmacistVerification?.rejectedBy || 'เภสัชกร'} - คลิกเพื่อแก้ไขและส่งจองใหม่`
+                : `❌ Verification Not Approved: Order ${b.id} (HN: ${b.hn} - ${b.patientName}) was rejected! Reason: ${reasonText}${noteText}. Click to edit and re-book.`;
+              
+              spawnAlert(alertMsg, 'info', b.id, b.hn);
+            }
+          }
+
+          // 2. Alert for Resubmission after rejection (Re-verify requested)
+          const currentResubmitTime = b.pharmacistVerification?.resubmittedAt || '';
+          const prevResubmitTime = prevReverifyRequestRef.current[b.id] || '';
+          prevReverifyRequestRef.current[b.id] = currentResubmitTime;
+
+          if (currentResubmitTime && currentResubmitTime !== prevResubmitTime && b.pharmacistVerification?.reverifyRequested) {
+            const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            if (isPharmacist || isAdmin) {
+              const alertMsg = isThai
+                ? `🔔 ผู้ใช้แก้ไขรายการจองยาแล้ว (HN: ${b.hn} - ${b.patientName}): ข้อมูลกลับมาที่แดชบอร์ด รอกด Re-verify ทบทวนรายการใหม่`
+                : `🔔 Re-submitted Order (HN: ${b.hn} - ${b.patientName}): Updated on dashboard, pending Pharmacist Re-verify.`;
+              spawnAlert(alertMsg, 'info', b.id, b.hn);
+            }
+          }
+
+          const medsSummary = (b.medications || []).map(m => `${m.drugName} x${m.quantity}`).join(', ');
+
+          // 2.5 Alert for Hold Status Activated (Notify Stock Clerk, Pharmacist, Admin)
+          const prevHeld = prevHoldStatusRef.current[b.id] || false;
+          const currHeld = b.holdStatus?.isHeld === true;
+          prevHoldStatusRef.current[b.id] = currHeld;
+
+          if (!prevHeld && currHeld) {
+            const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
+            const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            if (isClerk || isPharmacist || isAdmin) {
+              const nurseLabel = b.holdStatus?.notifyingNurse || (b.holdStatus as any)?.notifiedNurse || '-';
+              const alertMsg = isThai
+                ? `⏸️ แจ้งเตือน Hold ยา: ${b.patientName} (HN: ${b.hn}) | ยา: ${medsSummary} | เหตุผล: ${b.holdStatus?.reason || '-'} | ผู้แจ้ง: ${nurseLabel}`
+                : `⏸️ Medication HELD: ${b.patientName} (HN: ${b.hn}) | Meds: ${medsSummary} | Reason: ${b.holdStatus?.reason || 'n/a'} | By: ${nurseLabel}`;
+              spawnAlert(alertMsg, 'info', b.id, b.hn);
+            }
+          }
+
+          // 3. Alert for Cancel Request (Notify Pharmacist, Admin, AND Pharmacy Stock Clerk)
+          const isCancelReq = b.cancelStatus?.isRequested === true;
+          const prevCancelReq = prevCancelRequestRef.current[b.id] || false;
+          prevCancelRequestRef.current[b.id] = isCancelReq;
+
+          if (isCancelReq && !prevCancelReq) {
+            const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
+            const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            if (isPharmacist || isClerk || isAdmin) {
+              const alertMsg = isThai
+                ? `🚫 มีคำขอยกเลิกจองยา: ${b.patientName} (HN: ${b.hn}) | ยา: ${medsSummary} | เหตุผล: ${b.cancelStatus?.reason || 'ไม่ระบุ'} | ผู้ขอยกเลิก: ${b.cancelStatus?.requestedByName || 'Staff'}`
+                : `🚫 Cancellation Requested: ${b.patientName} (HN: ${b.hn}) | Meds: ${medsSummary} | Reason: ${b.cancelStatus?.reason || 'n/a'} | By: ${b.cancelStatus?.requestedByName || 'Staff'}`;
+              spawnAlert(alertMsg, 'info', b.id, b.hn);
+            }
+          }
+
+          // 4. Alert for Cancel Approved (Notify all relevant roles including Stock Clerk with patient, HN, meds)
+          const isCancelApproved = b.cancelStatus?.approved === true;
+          const prevCancelAppr = prevCancelApprovedRef.current[b.id] || false;
+          prevCancelApprovedRef.current[b.id] = isCancelApproved;
+
+          if (isCancelApproved && !prevCancelAppr) {
+            const alertMsg = isThai
+              ? `🔴 อนุมัติยกเลิกจองยาแล้ว: ${b.patientName} (HN: ${b.hn}) | ยา: ${medsSummary} | เหตุผล: ${b.cancelStatus?.reason || '-'} | ผู้ยกเลิก: ${b.cancelStatus?.requestedByName || '-'} (อนุมัติโดย ${b.cancelStatus?.reviewedBy || 'Admin'})`
+              : `🔴 Order Cancelled: ${b.patientName} (HN: ${b.hn}) | Meds: ${medsSummary} | Reason: ${b.cancelStatus?.reason || '-'} | Approved by ${b.cancelStatus?.reviewedBy || 'Admin'}.`;
+            spawnAlert(alertMsg, 'info', b.id, b.hn);
+          }
+
+          // 5. Alert for Stock Re-verification
+          const currentStockStatus = b.stockVerification?.status || 'Pending';
+          const prevStockStatus = prevStockVerifyStatusRef.current[b.id] || 'Pending';
+          prevStockVerifyStatusRef.current[b.id] = currentStockStatus;
+
+          if (prevStockStatus !== 'Verified' && currentStockStatus === 'Verified') {
+            const isNurse = currentUser?.role === 'Nurse' || currentUser?.roles?.includes('Nurse');
+            const isDoctor = currentUser?.role === 'Doctor' || currentUser?.roles?.includes('Doctor');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            const isPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.roles?.includes('Pharmacist');
+            if (isNurse || isDoctor || isAdmin || isPharmacist) {
+              const alertMsg = isThai
+                ? `📦 ฝ่ายคลังยาทวนสอบ Order Verify เรียบร้อย: รายการจองยาคนไข้ HN: ${b.hn} (${b.patientName}) ได้รับการ Re-verify จากคลังยาแล้ว`
+                : `📦 Stock Re-verify Complete: Order for HN: ${b.hn} (${b.patientName}) has been re-verified by stock department.`;
+              spawnAlert(alertMsg, 'success', b.id, b.hn);
+            }
+          }
+
+          if (prevStatus !== 'Verified' && currentStatus === 'Verified') {
+            // Only alert if the logged-in user is a Pharmacy Stock Clerk or Admin
+            const isClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.roles?.includes('Pharmacy Stock Clerk');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            if (isClerk || isAdmin) {
+              const alertMsg = isThai
+                ? `✅ ห้องยาตรวจสอบรายการเรียบร้อย: มีการตรวจสอบรายการยาจองของคนไข้ HN: ${b.hn} (${b.patientName}) เรียบร้อยแล้ว ให้ดำเนินการต่อได้`
+                : `Pharmacist verified booking: Patient HN: ${b.hn} (${b.patientName}) verified successfully. Please proceed with stock preparation.`;
+              
+              spawnAlert(alertMsg, 'success', b.id, b.hn);
+            }
+          }
+
+          if (prevClerkStatus !== 'Ready-to-use' && currentClerkStatus === 'Ready-to-use') {
+            // Only alert if logged-in user is Nurse, Doctor, or Admin
+            const isNurse = currentUser?.role === 'Nurse' || currentUser?.roles?.includes('Nurse');
+            const isDoctor = currentUser?.role === 'Doctor' || currentUser?.roles?.includes('Doctor');
+            const isAdmin = currentUser?.role === 'Admin' || currentUser?.roles?.includes('Admin');
+            if (isNurse || isDoctor || isAdmin) {
+              const alertMsg = isThai
+                ? `📦 คลังยาเตรียมเวชภัณฑ์เสร็จสิ้น: ของคนไข้ HN: ${b.hn} (${b.patientName}) พร้อมนำไปใช้งานแล้ว`
+                : `Warehouse completed preparation: Patient HN: ${b.hn} (${b.patientName}) stock is ready. Please proceed with administration.`;
+              
+              spawnAlert(alertMsg, 'success', b.id, b.hn);
+            }
+          }
+        }
+      };
+
+      const seedBookingRefs = (b: Booking) => {
+        prevVerificationStatusRef.current[b.id] = b.pharmacistVerification?.status || 'Pending';
+        prevClerkStatusRef.current[b.id] = b.clerkVerification?.status || 'Pending';
+        prevHoldStatusRef.current[b.id] = !!b.holdStatus?.isHeld;
+        prevCancelRequestRef.current[b.id] = b.cancelStatus?.isRequested === true;
+        prevCancelApprovedRef.current[b.id] = b.cancelStatus?.approved === true;
+        prevReverifyRequestRef.current[b.id] = b.pharmacistVerification?.resubmittedAt || '';
+        prevStockVerifyStatusRef.current[b.id] = b.stockVerification?.status || 'Pending';
+        prevRolloverTimeRef.current[b.id] = b.rolloverStatus?.rolledOverAt || '';
+      };
+
+      const publishBookings = () => {
+        if (bookingsCancelled) return;
+        // Deleted bookings stay in this list so they also hide older copies; the merged
+        // `bookings` value filters them out.
+        const list: Booking[] = Array.from(liveMap.values());
         list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
         setBookings(list);
-        const activeBookingIds = new Set(list.map((x) => x.id));
+        const activeBookingIds = new Set(list.filter((x) => !x.deleted).map((x) => x.id));
         setAdminDuplicateCases((prev) => {
           if (prev.length === 0) return prev;
           const filtered = prev.filter((c) => {
@@ -623,16 +698,166 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           });
           return filtered.length === prev.length ? prev : filtered;
         });
+      };
+
+      const startBookingsDelta = () => {
+        unsubBookingsDelta();
+        deltaStartedAt = Date.now();
+        let firstSnapshot = true;
+        const since = Timestamp.fromMillis(Math.max(0, lastSyncMs - BOOKINGS_SYNC_MARGIN_MS));
+        const qDelta = query(collection(db, 'bookings'), where('updatedAt', '>', since));
+        unsubBookingsDelta = onSnapshot(qDelta, (snap) => {
+          const put: Booking[] = [];
+          const remove: string[] = [];
+          let maxSeen = lastSyncMs;
+          snap.docChanges().forEach((change) => {
+            const id = change.doc.id;
+            if (change.type === 'removed') {
+              // Our own pending write (server time not known yet) briefly drops out of the query.
+              if (snap.metadata.hasPendingWrites) return;
+              // Otherwise the booking was hard-deleted or rewritten without updatedAt: check once.
+              getDoc(doc(db, 'bookings', id)).then((ds) => {
+                if (bookingsCancelled) return;
+                if (!ds.exists()) {
+                  liveMap.delete(id);
+                  void saveLocalBookings(bookingsStoreScope, { remove: [id] });
+                } else {
+                  const fresh = normalizeBooking(ds.data(), id);
+                  liveMap.set(id, fresh);
+                  void saveLocalBookings(bookingsStoreScope, { put: [fresh] });
+                }
+                publishBookings();
+              }).catch(() => {});
+              return;
+            }
+            const pending = change.doc.metadata.hasPendingWrites;
+            const b = normalizeBooking(change.doc.data({ serverTimestamps: 'estimate' }), id);
+            const known = prevVerificationStatusRef.current[id] !== undefined;
+            handleBookingChange(b, !firstSnapshot && known ? 'modified' : 'added');
+            liveMap.set(id, b);
+            if (!pending) {
+              put.push(b);
+              if (typeof b.updatedAt === 'number' && b.updatedAt > maxSeen) maxSeen = b.updatedAt;
+            }
+          });
+          // Changes that happened while this device was away are applied quietly (like a fresh
+          // load); alerts for status changes start once the server has answered.
+          if (!snap.metadata.fromCache) firstSnapshot = false;
+          publishBookings();
+          if (put.length > 0 || remove.length > 0 || maxSeen !== lastSyncMs) {
+            lastSyncMs = maxSeen;
+            void saveLocalBookings(bookingsStoreScope, { put, remove, lastSyncMs });
+          }
+        }, (error) => {
+          if (isQuotaExceededError(error)) {
+            notifyQuotaExceeded();
+            return;
+          }
+          handleFirestoreError(error, OperationType.LIST, 'bookings');
+        });
+      };
+
+      // A listener that was cut off for more than 30 minutes is billed as a brand-new query.
+      // When the tab comes back after a long time, restart it from the last change we saved.
+      const onVisibility = () => {
+        if (document.visibilityState === 'hidden') {
+          hiddenSince = Date.now();
+          return;
+        }
+        if (hiddenSince && Date.now() - hiddenSince > 25 * 60 * 1000 && Date.now() - deltaStartedAt > 25 * 60 * 1000) {
+          startBookingsDelta();
+        }
+        hiddenSince = 0;
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+
+      (async () => {
+        const local = await loadLocalBookings(bookingsStoreScope);
+        if (bookingsCancelled) return;
+        const stale: string[] = [];
+        local.bookings.forEach((b) => {
+          if (b.deleted || !b.dateOfUse || b.dateOfUse < bookingsLiveCutoff) {
+            stale.push(b.id);
+            return;
+          }
+          liveMap.set(b.id, b);
+          seedBookingRefs(b);
+        });
+        publishBookings();
+
+        if (local.lastSyncMs === null) {
+          // First open on this device/browser: read the live window once.
+          try {
+            const snap = await getDocs(query(collection(db, 'bookings'), where('dateOfUse', '>=', bookingsLiveCutoff)));
+            if (bookingsCancelled) return;
+            liveMap.clear();
+            let maxSeen = 0;
+            const all: Booking[] = [];
+            snap.forEach((ds) => {
+              const b = normalizeBooking(ds.data(), ds.id);
+              all.push(b);
+              if (typeof b.updatedAt === 'number' && b.updatedAt > maxSeen) maxSeen = b.updatedAt;
+              if (b.deleted) return;
+              liveMap.set(b.id, b);
+              seedBookingRefs(b);
+            });
+            lastSyncMs = maxSeen;
+            publishBookings();
+            await saveLocalBookings(bookingsStoreScope, {
+              put: all.filter((b) => !b.deleted),
+              remove: stale,
+              lastSyncMs,
+            });
+          } catch (error) {
+            if (isQuotaExceededError(error)) {
+              notifyQuotaExceeded();
+              return;
+            }
+            handleFirestoreError(error, OperationType.LIST, 'bookings');
+            return;
+          }
+        } else {
+          lastSyncMs = local.lastSyncMs;
+          if (stale.length > 0) void saveLocalBookings(bookingsStoreScope, { remove: stale });
+        }
+        if (!bookingsCancelled) startBookingsDelta();
+      })();
+
+      const stopBookings = () => {
+        bookingsCancelled = true;
+        unsubBookingsDelta();
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
+
+      // 2. Drug catalog: listen to the one small version document (1 read, plus 1 per catalog
+      //    change) and re-read the catalog only when its version differs from the cached copy.
+      const unsubCatalog = onSnapshot(doc(db, 'drugs', CATALOG_META_ID), (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        if (!snap.exists()) {
+          // First run after deploy: create the version document, keep the old 30-minute cache rule.
+          catalogVersionRef.current = null;
+          void fetchDrugs(false);
+          bumpCatalogVersion();
+          return;
+        }
+        const version = toMillis((snap.data() as any)?.version) ?? null;
+        catalogVersionRef.current = version;
+        const cached = readDrugsCache();
+        if (cached && cached.ownEdit && version !== null && (cached.version === null || version > cached.version)) {
+          // The change came from this device and the cache already has it.
+          writeDrugsCache(cached.items, version);
+          setDrugs(cached.items);
+          return;
+        }
+        void fetchDrugs(!cached || cached.version !== version);
       }, (error) => {
         if (isQuotaExceededError(error)) {
           notifyQuotaExceeded();
-          return;
+        } else {
+          console.warn('[Drugs] Could not watch catalog version', error);
         }
-        handleFirestoreError(error, OperationType.LIST, 'bookings');
+        void fetchDrugs(false);
       });
-
-      // 2. Cached one-time Drug catalog fetch (30-min localStorage TTL, manual Refresh supported)
-      void fetchDrugs(false);
 
       // 3. Real-time User profiles, unresolved owing meds, and recent logs
       let unsubUsers = () => {};
@@ -691,13 +916,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       });
 
       if (currentUser.role === 'Admin') {
-        const qUsers = query(collection(db, 'users'));
-        unsubUsers = onSnapshot(qUsers, (snap) => {
+        // Admin always needs to know about registrations waiting for approval (banner):
+        // listen to just those, usually 0 documents (1 read).
+        const qPending = query(collection(db, 'users'), where('approved', '==', false));
+        unsubUsers = onSnapshot(qPending, (snap) => {
           const list: User[] = [];
-          snap.forEach((docSnap) => {
-            list.push(docSnap.data() as User);
-          });
-          setUsers(list);
+          snap.forEach((docSnap) => list.push(docSnap.data() as User));
+          setPendingUsers(list);
         }, (error) => {
           if (isQuotaExceededError(error)) {
             notifyQuotaExceeded();
@@ -705,27 +930,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           }
           handleFirestoreError(error, OperationType.LIST, 'users');
         });
-
-        // Logs grow forever; only listen to the most recent entries to save read quota.
-        const qLogs = query(collection(db, 'logs'), orderBy('timestamp', 'desc'), limit(LOGS_LISTEN_LIMIT));
-        unsubLogs = onSnapshot(qLogs, (snap) => {
-          const list: SystemLog[] = [];
-          snap.forEach((docSnap) => {
-            list.push(docSnap.data() as SystemLog);
-          });
-          list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-          setLogs(list);
-        }, (error) => {
-          if (isQuotaExceededError(error)) {
-            notifyQuotaExceeded();
-            return;
-          }
-          handleFirestoreError(error, OperationType.LIST, 'logs');
-        });
       }
 
       return () => {
-        unsubBookings();
+        stopBookings();
+        unsubCatalog();
         unsubUsers();
         unsubLogs();
         unsubOwing();
@@ -733,16 +942,67 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   }, [currentUser?.role, currentUser?.id, bookingsLiveCutoff, fetchDrugs, notifyQuotaExceeded]);
 
+  // ---- Admin data (all users, recent logs): only while a page that shows it is open ----
+  const [adminFeedCounts, setAdminFeedCounts] = useState<{ users: number; logs: number }>({ users: 0, logs: 0 });
+  const subscribeAdminFeed = useCallback((kind: 'users' | 'logs') => {
+    setAdminFeedCounts((prev) => ({ ...prev, [kind]: prev[kind] + 1 }));
+    return () => setAdminFeedCounts((prev) => ({ ...prev, [kind]: Math.max(0, prev[kind] - 1) }));
+  }, []);
+  const wantUsers = currentUser?.role === 'Admin' && adminFeedCounts.users > 0;
+  const wantLogs = currentUser?.role === 'Admin' && adminFeedCounts.logs > 0;
+
+  useEffect(() => {
+    if (!wantUsers) {
+      setAllUsers(null);
+      return;
+    }
+    const unsub = onSnapshot(query(collection(db, 'users')), (snap) => {
+      const list: User[] = [];
+      snap.forEach((docSnap) => list.push(docSnap.data() as User));
+      setAllUsers(list);
+    }, (error) => {
+      if (isQuotaExceededError(error)) {
+        notifyQuotaExceeded();
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'users');
+    });
+    return () => unsub();
+  }, [wantUsers, currentUser?.id, notifyQuotaExceeded]);
+
+  useEffect(() => {
+    if (!wantLogs) return;
+    // Logs grow forever; only the most recent entries are read.
+    const qLogs = query(collection(db, 'logs'), orderBy('timestamp', 'desc'), limit(LOGS_LISTEN_LIMIT));
+    const unsub = onSnapshot(qLogs, (snap) => {
+      const list: SystemLog[] = [];
+      snap.forEach((docSnap) => list.push(docSnap.data() as SystemLog));
+      list.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      setLogs(list);
+    }, (error) => {
+      if (isQuotaExceededError(error)) {
+        notifyQuotaExceeded();
+        return;
+      }
+      handleFirestoreError(error, OperationType.LIST, 'logs');
+    });
+    return () => unsub();
+  }, [wantLogs, currentUser?.id, notifyQuotaExceeded]);
+
   // ---- On-demand loading of bookings older than the live window ----
-  // Each group is a live listener too, so edits to an old booking still show up.
+  // Each group is read once per session. Later edits to these bookings still arrive through
+  // the "changed since" sync above, and live data wins when the two are merged.
   const listenOlderBookings = useCallback((key: string, q: ReturnType<typeof query>) => {
     if (olderListenersRef.current.has(key)) return false;
-    const unsub = onSnapshot(q, (snap) => {
+    let cancelled = false;
+    olderListenersRef.current.set(key, () => { cancelled = true; });
+    getDocs(q).then((snap) => {
+      if (cancelled) return;
       const list: Booking[] = [];
-      snap.forEach((docSnap) => list.push({ ...(docSnap.data() as Booking), id: docSnap.id }));
+      snap.forEach((docSnap) => list.push(normalizeBooking(docSnap.data(), docSnap.id)));
       setOlderBookingGroups((prev) => ({ ...prev, [key]: list }));
       if (key === 'all') setAllBookingsLoaded(true);
-    }, (error) => {
+    }).catch((error) => {
       if (isQuotaExceededError(error)) {
         notifyQuotaExceeded();
       } else {
@@ -751,7 +1011,6 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       olderListenersRef.current.delete(key);
       if (key === 'all') setAllBookingsLoaded(false);
     });
-    olderListenersRef.current.set(key, unsub);
     return true;
   }, [notifyQuotaExceeded]);
 
@@ -807,7 +1066,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   }, [currentUser?.id, bookingsLiveCutoff, listenOlderBookings, dropOlderBookings]);
 
   // Bookings that still have unresolved owing medicines must stay visible even when they are
-  // older than the live window: listen to just those booking documents.
+  // older than the live window: read just those booking documents, once each.
   useEffect(() => {
     if (!currentUser) return;
     const loadedIds = new Set(bookings.map((b) => b.id));
@@ -815,15 +1074,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (om.resolved || !om.bookingId || loadedIds.has(om.bookingId)) return;
       const key = `id:${om.bookingId}`;
       if (olderListenersRef.current.has(key)) return;
-      const unsub = onSnapshot(doc(db, 'bookings', om.bookingId), (snap) => {
+      let cancelled = false;
+      olderListenersRef.current.set(key, () => { cancelled = true; });
+      getDoc(doc(db, 'bookings', om.bookingId)).then((snap) => {
+        if (cancelled) return;
         setOlderBookingGroups((prev) => ({
           ...prev,
-          [key]: snap.exists() ? [{ ...(snap.data() as Booking), id: snap.id }] : []
+          [key]: snap.exists() ? [normalizeBooking(snap.data(), snap.id)] : []
         }));
-      }, (error) => {
+      }).catch((error) => {
         console.warn(`[Bookings] Could not load booking ${om.bookingId}`, error);
       });
-      olderListenersRef.current.set(key, unsub);
     });
   }, [owingMeds, bookings, currentUser?.id]);
 
@@ -941,7 +1202,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     localStorage.removeItem('rxnexus_user');
     setBookings([]);
     setDrugs([]);
-    setUsers([]);
+    setAllUsers(null);
+    setPendingUsers([]);
     setLogs([]);
     setAlerts([]);
   };
@@ -1252,7 +1514,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
       const deletedIds = new Set<string>();
       for (const b of toDelete) {
-        await deleteDoc(doc(db, 'bookings', b.id));
+        await softDeleteBooking(b.id, currentUser?.name || 'Admin', { clearImage: true });
         deletedIds.add(b.id);
       }
 
@@ -1454,7 +1716,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (existing?.prescriptionImage && isStorageUrl(existing.prescriptionImage)) {
         await deletePrescriptionFromStorage(existing.prescriptionImage);
       }
-      await deleteDoc(doc(db, 'bookings', id));
+      await softDeleteBooking(id, currentUser?.name || currentUser?.id || 'system', {
+        clearImage: !!(existing?.prescriptionImage && isStorageUrl(existing.prescriptionImage)),
+      });
 
       const logId = 'log-' + Date.now();
       const newLog: SystemLog = {
@@ -2316,9 +2580,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const registerUser = async (usr: Partial<User> & { password?: string }) => {
     setLoading(true);
     try {
+      // Registration is rare and must catch names that differ only in letter case,
+      // so this still scans the (small) users collection once.
       const usersRef = collection(db, 'users');
-      const snap = await getDocs(usersRef);
       let exists = false;
+      const snap = await getDocs(usersRef);
       snap.forEach((docSnap) => {
         const u = docSnap.data() as User;
         if (u.username.trim().toLowerCase() === usr.username?.trim().toLowerCase()) {
@@ -2667,6 +2933,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         fetchDrugs,
         fetchUsers,
         fetchLogs,
+        subscribeAdminFeed,
         createBooking,
         updateBooking,
         deleteBooking,
