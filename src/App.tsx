@@ -114,7 +114,8 @@ function DashboardLayout() {
     currentUser?.role === 'Admin' ||
     currentUser?.role === 'Pharmacist' ||
     currentUser?.role === 'Nurse' ||
-    currentUser?.role === 'Doctor';
+    currentUser?.role === 'Doctor' ||
+    currentUser?.role === 'Pharmacy Stock Clerk';
 
   // A booking picked from the header search opens on the calendar at its date of use.
   const [calendarFocusRequest, setCalendarFocusRequest] = useState<{ booking: Booking; nonce: number } | null>(null);

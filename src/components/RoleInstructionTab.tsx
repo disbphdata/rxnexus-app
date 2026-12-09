@@ -179,7 +179,7 @@ export default function RoleInstructionTab() {
                 <tr>
                   <td className="p-3 font-bold text-amber-700">คลังยา (Stock Clerk)</td>
                   <td className="p-3 font-semibold">Dashboard</td>
-                  <td className="p-3">กดยืนยัน 1/2 สั่งซื้อ → 2/2 ของถึง (Shortcut Detail + Timestamp), พิมพ์ใบจัดยา A4</td>
+                  <td className="p-3">กดยืนยัน 1/2 สั่งซื้อ → 2/2 ของถึง (Shortcut Detail + Timestamp), แก้ใบจองเพื่อบันทึกยืม/คืนยา, พิมพ์ใบจัดยา A4</td>
                 </tr>
                 <tr>
                   <td className="p-3 font-bold text-indigo-700">ผู้ดูแล (Admin)</td>
@@ -368,6 +368,7 @@ export default function RoleInstructionTab() {
                 <li><strong>Hold / เปลี่ยนวัน:</strong> แสดงแถบแจ้งเตือนทันที เพื่อชะลอการจัดเตรียมยา</li>
                 <li><strong>แท็บรายการยาค้างส่ง (Owings):</strong> กรองตามห้องยา (Phar IV, A1, E3, E6, D, JTHPhar) และติ๊กจบงานเมื่อส่งยาครบ</li>
                 <li>นำเมาส์ไปชี้ที่ช่อง <strong>Stock:</strong> เพื่อดูรายละเอียด PO, Lot และเวลาเต็มได้ตลอด</li>
+                <li><strong>บันทึกยืมยา:</strong> กดไอคอนดินสอ (แก้ไขใบจอง) ที่ Dashboard หรือจากช่องค้นหา → เปิดส่วน <strong>ยืมยา</strong> ในฟอร์ม เลือกยาและ HN ต้นทาง → บันทึก ระบบจะเตือนให้ <strong>จองยาคืน HN</strong> ภายหลัง</li>
               </ul>
             </div>
 

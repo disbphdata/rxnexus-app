@@ -437,7 +437,8 @@ export default function DataTable({
   // Action validation based on User Roles
   const canVerifyAsPharmacist = currentUser?.role === 'Pharmacist' || currentUser?.role === 'Admin';
   const canVerifyAsClerk = currentUser?.role === 'Pharmacy Stock Clerk' || currentUser?.role === 'Admin';
-  const canDeleteOrEdit = currentUser?.role === 'Admin' || currentUser?.role === 'Pharmacist' || currentUser?.role === 'Nurse' || currentUser?.role === 'Doctor';
+  // Stock clerks can edit bookings too, mainly to record borrowed medication (ยืมยา). Delete stays Admin-only below.
+  const canDeleteOrEdit = currentUser?.role === 'Admin' || currentUser?.role === 'Pharmacist' || currentUser?.role === 'Nurse' || currentUser?.role === 'Doctor' || currentUser?.role === 'Pharmacy Stock Clerk';
   const canHoldAndRollover = currentUser?.role === 'Nurse' || currentUser?.role === 'Doctor' || currentUser?.role === 'Admin';
 
   const heldBookings = bookings.filter((b) => {
