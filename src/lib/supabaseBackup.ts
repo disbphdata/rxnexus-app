@@ -4,6 +4,7 @@
 // Prescription images and passwords are never sent.
 
 import supabaseConfig from '../../supabase-config.json';
+import { auth } from './firebase';
 
 const env = (import.meta as any).env || {};
 const SUPABASE_URL: string = (env.VITE_SUPABASE_URL || (supabaseConfig as any).url || '').replace(/\/+$/, '');
@@ -167,6 +168,42 @@ export const backupMany = async (collection: string, items: Array<{ id: string }
     sent += rows.length;
   }
   return sent;
+};
+
+/**
+ * Read-only fallback for when the Firestore daily read quota is used up (supabase/backup-read.sql).
+ * Needs a Firebase Auth sign-in; returns null when not possible so callers can carry on.
+ */
+export const readBackup = async (
+  collection: 'users' | 'bookings' | 'drugs' | 'owing_meds',
+  fromDate?: string
+): Promise<Array<Record<string, any>> | null> => {
+  if (!isBackupEnabled()) return null;
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/backup_read`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_collection: collection, p_from_date: fromDate ?? null }),
+    });
+    if (!res.ok) {
+      console.warn(`[Backup] Supabase read of ${collection} failed: ${res.status}`);
+      return null;
+    }
+    const rows = await res.json();
+    if (!Array.isArray(rows)) return null;
+    // PostgREST returns setof jsonb either as plain objects or wrapped by the function name.
+    return rows.map((r: any) => (r && typeof r === 'object' && 'backup_read' in r ? r.backup_read : r));
+  } catch (err) {
+    console.warn('[Backup] Supabase read failed', err);
+    return null;
+  }
 };
 
 if (typeof window !== 'undefined') {
