@@ -1032,7 +1032,7 @@ function reevaluateParsedRows(
         });
         const existingMatch = overlappingMatch || sameDateCandidates[0];
         matchedExistingBooking = existingMatch;
-        duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลใน Firebase (${existingMatch.id}) — ยึดข้อมูลจาก Firebase (HN ${existingMatch.hn} วันที่ ${formatDateToDDMMYYYY(existingMatch.dateOfUse)})`;
+        duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลในระบบ (${existingMatch.id}) — ยึดข้อมูลในระบบ (HN ${existingMatch.hn} วันที่ ${formatDateToDDMMYYYY(existingMatch.dateOfUse)})`;
       }
     }
 
@@ -1711,7 +1711,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
             });
             const existingMatch = overlappingMatch || sameDateCandidates[0];
             matchedExistingBooking = existingMatch;
-            duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลใน Firebase (${existingMatch.id}) — ยึดข้อมูลจาก Firebase (HN ${existingMatch.hn} วันที่ ${formatDateToDDMMYYYY(existingMatch.dateOfUse)})`;
+            duplicateReason = `วันใช้ยาวันเดียวกันกับข้อมูลในระบบ (${existingMatch.id}) — ยึดข้อมูลในระบบ (HN ${existingMatch.hn} วันที่ ${formatDateToDDMMYYYY(existingMatch.dateOfUse)})`;
             dbDupCount++;
           }
         }
@@ -2116,7 +2116,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                       <span className="font-bold text-slate-800 block">{normalizePatientNamePrefix(r.patientName) || '-'}</span>
                       {r.trustedFromFirebase && (
                         <span className="inline-block text-[9.5px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded mt-0.5">
-                          ✓ ยึดชื่อจาก Firebase{r.excelOriginalPatientName ? ` (Excel: ${r.excelOriginalPatientName})` : ''}
+                          ✓ ยึดชื่อจากระบบ{r.excelOriginalPatientName ? ` (Excel: ${r.excelOriginalPatientName})` : ''}
                         </span>
                       )}
                       <span className="text-[10px] text-slate-500 block">{r.department} {r.pharmacyLocation ? `• ${r.pharmacyLocation}` : ''}</span>
@@ -2167,7 +2167,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                       ) : r.inFileDuplicateOfRow !== undefined ? (
                         <span className="text-amber-700">ซ้ำกับแถว #{r.inFileDuplicateOfRow} ในไฟล์</span>
                       ) : r.matchedExistingBooking ? (
-                        <span className="text-orange-700">ยึดข้อมูลจาก Firebase ({r.matchedExistingBooking.id})</span>
+                        <span className="text-orange-700">ยึดข้อมูลในระบบ ({r.matchedExistingBooking.id})</span>
                       ) : (
                         <span className="text-emerald-700">✓ พร้อมนำเข้า</span>
                       )}

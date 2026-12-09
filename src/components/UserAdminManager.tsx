@@ -31,7 +31,7 @@ export default function UserAdminManager() {
 
   const t = i18n[language];
 
-  // Estimate Firestore document physical footprint size
+  // Estimate record size (rough; exact usage is on the Database Maintenance page)
   const estimateDocSize = (doc: any) => {
     if (!doc) return 0;
     // JSON length in characters/bytes is a standard web-safe proxy
@@ -348,7 +348,7 @@ export default function UserAdminManager() {
         </div>
       )}
 
-      {/* Real-time Firebase Firestore Space Footprint Widget */}
+      {/* Estimated data size widget */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-md p-5 sm:p-6 space-y-5">
         <div id="firebase-usage-stats-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-150 pb-4">
           <div className="flex items-center gap-3">
@@ -357,7 +357,7 @@ export default function UserAdminManager() {
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-800 uppercase tracking-tight">
-                {language === 'TH' ? 'ข้อมูลการใช้พื้นที่จัดเก็บฐานข้อมูล Cloud Firestore' : 'Cloud Firestore Database Metrics'}
+                {language === 'TH' ? 'ข้อมูลการใช้พื้นที่ฐานข้อมูล (Supabase, ประมาณการ)' : 'Supabase Database Metrics (estimate)'}
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {language === 'TH' ? 'แสดงข้อมูลขนาดพื้นที่แบบเรียลไทม์จำแนกตามประเภทข้อมูลของคลินิก' : 'Real-time database footprint and byte estimates across clinic modules'}
@@ -409,18 +409,18 @@ export default function UserAdminManager() {
 
           <div className="bg-slate-50/50 p-4 rounded-xl border border-slate-200/50 flex flex-col justify-between space-y-2">
             <div className="text-[10px] text-slate-400 uppercase font-black tracking-wider">
-              {language === 'TH' ? 'โควตาฟรีคงเหลือ (Firestore Tier)' : 'Free Tier Utilization'}
+              {language === 'TH' ? 'โควตาฟรีคงเหลือ (Supabase 500 MB)' : 'Free Tier Utilization'}
             </div>
             <div>
               <div className="text-sm font-extrabold text-emerald-700 block leading-tight">
-                {(totalBytes / (1024 * 1024 * 1024) * 100).toFixed(6)}% used
+                {(totalBytes / (500 * 1024 * 1024) * 100).toFixed(4)}% used
               </div>
               <span className="text-[10px] text-slate-500 font-bold block mt-0.5">
-                {language === 'TH' ? 'เหลือพื้นที่ฟรีอีก 99.99% (จากโควตา 1 GB)' : '99.99%+ remaining of 1,000,000 KB'}
+                {language === 'TH' ? 'จากโควตาฐานข้อมูลฟรี 500 MB (รูปแยกอีก 1 GB)' : 'of the 500 MB free database (images: separate 1 GB)'}
               </span>
             </div>
             <div className="text-[9px] text-slate-400">
-              {language === 'TH' ? 'ความจุฟรีคงไว้สูงโดยรอบระบบ' : 'Daily reads/writes quota independent'}
+              {language === 'TH' ? 'ไม่จำกัดจำนวนครั้งที่อ่าน/เขียน' : 'No daily read/write limit'}
             </div>
           </div>
         </div>

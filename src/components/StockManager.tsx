@@ -3,6 +3,7 @@ import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
 import { Drug } from '../types';
 import { Plus, Trash, Edit2, Check, X, ShieldAlert, ArrowUpDown, Search, ShieldCheck, RotateCcw, ZoomIn, ZoomOut, CheckCircle, Clock, Eye, AlertCircle, FileText, RefreshCw } from 'lucide-react';
+import PrescriptionImg from './PrescriptionImg';
 
 export default function StockManager() {
   const {
@@ -1053,8 +1054,8 @@ export default function StockManager() {
 
               <div className="flex-1 flex items-center justify-center bg-white rounded-xl border border-slate-200/60 p-4 min-h-[250px] overflow-auto">
                 {activeAuditBooking.prescriptionImage ? (
-                  <img
-                    src={activeAuditBooking.prescriptionImage}
+                  <PrescriptionImg
+                    value={activeAuditBooking.prescriptionImage}
                     alt="Prescription"
                     className="max-h-[380px] w-auto object-contain rounded-lg transition-transform duration-150"
                     style={{ transform: `scale(${auditZoom})` }}

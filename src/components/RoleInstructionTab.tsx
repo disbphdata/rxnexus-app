@@ -456,8 +456,8 @@ export default function RoleInstructionTab() {
                 จัดการฐานข้อมูล &amp; ล้างรูปเก่า (Keep Record)
               </h4>
               <ul className="text-xs text-slate-700 space-y-1.5 list-disc pl-4">
-                <li>เมนู <strong>จัดการฐานข้อมูล</strong>: ดูพื้นที่ Base64 / Firebase Storage แบบสดๆ</li>
-                <li>เลือก <strong>ล้างเฉพาะรูปเก่า (1-3 เดือน)</strong> โดยประวัติการจองและ Audit Log ยังอยู่ครบ หรือย้ายรูปขึ้น Firebase Storage</li>
+                <li>เมนู <strong>จัดการฐานข้อมูล</strong>: ดูพื้นที่ที่ใช้ และกดส่งออกข้อมูลทั้งหมดเก็บไว้เดือนละครั้ง</li>
+                <li>เลือก <strong>ล้างเฉพาะรูปเก่า (6-24 เดือน)</strong> โดยประวัติการจองและ Audit Log ยังอยู่ครบ</li>
                 <li>Export CSV / JSON รายเดือน และล้างข้อมูลเก่าเกิน 6 เดือน</li>
               </ul>
             </div>

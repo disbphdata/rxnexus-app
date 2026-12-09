@@ -52,7 +52,7 @@ export default function QueueCalendar({ onNavigateToDashboardAction, focusReques
     setSelectedBooking(focusRequest.booking);
   }, [focusRequest?.nonce]);
 
-  // Months older than the live window are read from Firestore only when the user opens them.
+  // Months older than the live window are read from the database only when the user opens them.
   useEffect(() => {
     const mm = String(month + 1).padStart(2, '0');
     const lastDay = new Date(year, month + 1, 0).getDate();

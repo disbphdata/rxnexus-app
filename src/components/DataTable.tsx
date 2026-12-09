@@ -25,6 +25,7 @@ import {
   CornerDownRight,
   ExternalLink
 } from 'lucide-react';
+import PrescriptionImg from './PrescriptionImg';
 
 interface DataTableProps {
   onEditClick?: (id: string) => void;
@@ -1451,8 +1452,8 @@ export default function DataTable({
               }`}
             >
               <div className="min-w-full min-h-full w-max h-max flex items-center justify-center p-4 sm:p-6">
-                <img
-                  src={selectedImage}
+                <PrescriptionImg
+                  value={selectedImage}
                   alt="System Prescription Scan Viewer"
                   draggable={false}
                   onLoad={(e) => {
@@ -1865,8 +1866,8 @@ export default function DataTable({
               >
                 {activeVerifyingBooking.prescriptionImage ? (
                   <div className="min-w-full min-h-full w-max h-max flex items-center justify-center p-3">
-                    <img
-                      src={activeVerifyingBooking.prescriptionImage}
+                    <PrescriptionImg
+                      value={activeVerifyingBooking.prescriptionImage}
                       alt="Prescription document"
                       draggable={false}
                       onLoad={(e) => {

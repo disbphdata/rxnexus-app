@@ -1,10 +1,22 @@
-import { ref, uploadString, getDownloadURL, deleteObject } from 'firebase/storage';
-import { storage } from '../lib/firebase';
+// Prescription images live in the private Supabase Storage bucket `prescriptions`.
+// A booking keeps only a short reference, `sbimg:<path>`; the screen asks Supabase for a
+// short-lived link to show it (only signed-in staff can). Older bookings may still hold a
+// Firebase Storage link or an inline base64 image; both keep working.
+
+import { supabase } from '../lib/supabase';
 import { compressImage } from './imageCompressor';
 
+export const IMAGE_BUCKET = 'prescriptions';
+const REF_PREFIX = 'sbimg:';
+
+/** Image kept in Supabase Storage. */
+export const isSupabaseImageRef = (value?: string): boolean =>
+  typeof value === 'string' && value.startsWith(REF_PREFIX);
+
+/** Image stored outside the booking record (Supabase Storage, or an older Firebase link). */
 export function isStorageUrl(value?: string): boolean {
   if (!value || typeof value !== 'string') return false;
-  return value.startsWith('https://') || value.startsWith('http://');
+  return isSupabaseImageRef(value) || value.startsWith('https://') || value.startsWith('http://');
 }
 
 export function isBase64Image(value?: string): boolean {
@@ -19,91 +31,116 @@ export function estimateBase64Bytes(value?: string): number {
   return Math.round(payloadLength * 0.75);
 }
 
-/**
- * Attempts to upload a base64 JPEG data URL to Firebase Storage under `prescriptions/`.
- * Uses a timeout so booking submission never hangs if Storage is not enabled yet.
- */
+const dataUrlToBlob = (dataUrl: string): Blob => {
+  const [head, body] = dataUrl.split(',', 2);
+  const mime = /data:([^;]+)/.exec(head)?.[1] || 'image/jpeg';
+  const bin = atob(body || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+};
+
 export interface StorageUploadResult {
   success: boolean;
   url?: string;
   error?: string;
 }
 
+/**
+ * Upload a base64 image to Supabase Storage. Returns `url` = the `sbimg:` reference to keep
+ * in the booking. `path` may be given to make repeated uploads overwrite the same file.
+ */
 export async function uploadBase64ToStorage(
   dataUrl: string,
   bookingId: string,
-  timeoutMs = 6000
+  timeoutMs = 15000,
+  path?: string
 ): Promise<StorageUploadResult> {
   try {
     const safeId = bookingId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const storagePath = `prescriptions/${safeId}_${Date.now()}.jpg`;
-    const storageRef = ref(storage, storagePath);
-
-    const uploadPromise = (async () => {
-      await uploadString(storageRef, dataUrl, 'data_url', {
-        contentType: 'image/jpeg',
-        cacheControl: 'public,max-age=31536000'
-      });
-      return await getDownloadURL(storageRef);
-    })();
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('Firebase Storage upload timed out')), timeoutMs);
+    const month = new Date().toISOString().slice(0, 7);
+    const objectPath = path || `${month}/${safeId}_${Date.now()}.jpg`;
+    const blob = dataUrlToBlob(dataUrl);
+    const upload = supabase.storage.from(IMAGE_BUCKET).upload(objectPath, blob, {
+      contentType: blob.type || 'image/jpeg',
+      cacheControl: '31536000',
+      upsert: true,
     });
-
-    const downloadUrl = await Promise.race([uploadPromise, timeoutPromise]);
-    return { success: true, url: downloadUrl };
+    const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Image upload timed out')), timeoutMs));
+    const { error } = await Promise.race([upload, timeout]);
+    if (error) return { success: false, error: error.message };
+    return { success: true, url: `${REF_PREFIX}${objectPath}` };
   } catch (err: any) {
-    const msg = err?.code || err?.message || 'Storage upload failed';
-    return { success: false, error: msg };
+    return { success: false, error: err?.message || 'Image upload failed' };
   }
 }
 
+/** Longest side of a stored prescription image, in pixels. */
+const MAX_SIDE = 1280;
+
 /**
- * Compresses image if needed, then tries to store it in Firebase Storage (keeping only URL in Firestore).
- * Automatically falls back to compressed JPEG Base64 in Firestore if Storage is unavailable/unconfigured.
+ * Compress the image, then store it in Supabase Storage (keeping only the reference in the
+ * booking). If the upload fails, the compressed image is kept inside the booking instead so
+ * saving never fails because of the image.
  */
 export async function preparePrescriptionImageForSave(
   imageInput: string,
   bookingId: string
-): Promise<{ value: string; storedIn: 'none' | 'storage' | 'firestore' }> {
-  if (!imageInput) {
-    return { value: '', storedIn: 'none' };
-  }
-
-  if (isStorageUrl(imageInput)) {
-    return { value: imageInput, storedIn: 'storage' };
-  }
+): Promise<{ value: string; storedIn: 'none' | 'storage' | 'inline' }> {
+  if (!imageInput) return { value: '', storedIn: 'none' };
+  if (isStorageUrl(imageInput)) return { value: imageInput, storedIn: 'storage' };
 
   let safeDataUrl = imageInput;
-  if (safeDataUrl.length > 350000) {
+  if (isBase64Image(safeDataUrl) && safeDataUrl.length > 250000) {
     try {
-      safeDataUrl = await compressImage(safeDataUrl, 1000, 1000, 0.70);
+      safeDataUrl = await compressImage(safeDataUrl, MAX_SIDE, MAX_SIDE, 0.7);
     } catch (err) {
-      console.error('Failed to compress image before storage upload:', err);
+      console.error('Failed to compress image before upload:', err);
     }
   }
 
   const uploadRes = await uploadBase64ToStorage(safeDataUrl, bookingId);
-  if (uploadRes.success && uploadRes.url) {
-    return { value: uploadRes.url, storedIn: 'storage' };
-  }
+  if (uploadRes.success && uploadRes.url) return { value: uploadRes.url, storedIn: 'storage' };
 
-  console.warn('[PrescriptionStorage] Falling back to Firestore compressed JPEG:', uploadRes.error || 'Unknown');
-  return { value: safeDataUrl, storedIn: 'firestore' };
+  console.warn('[PrescriptionStorage] Upload failed, keeping the image inside the booking:', uploadRes.error || 'Unknown');
+  return { value: safeDataUrl, storedIn: 'inline' };
 }
 
-/**
- * Deletes an image from Firebase Storage if `url` is a Firebase Storage download URL.
- * Silently ignores errors so database cleanup is never blocked.
- */
+/** Delete a stored image. Errors are ignored so clean-up never blocks. */
 export async function deletePrescriptionFromStorage(url?: string): Promise<void> {
-  if (!isStorageUrl(url) || !url) return;
+  if (!url || !isSupabaseImageRef(url)) return; // Older Firebase files are left alone.
   try {
-    if (!url.includes('firebasestorage')) return;
-    const storageRef = ref(storage, url);
-    await deleteObject(storageRef);
+    await supabase.storage.from(IMAGE_BUCKET).remove([url.slice(REF_PREFIX.length)]);
   } catch (err) {
-    console.warn('[PrescriptionStorage] Could not delete Storage object:', err);
+    console.warn('[PrescriptionStorage] Could not delete image:', err);
   }
+}
+
+// ---- Showing images ----
+
+const signedCache = new Map<string, { url: string; expires: number }>();
+const SIGNED_TTL_S = 60 * 60;
+
+/** A URL an <img> can show for a stored value (signed link for Supabase images). */
+export async function resolveImageSrc(value?: string): Promise<string> {
+  if (!value) return '';
+  if (!isSupabaseImageRef(value)) return value;
+  const path = value.slice(REF_PREFIX.length);
+  const hit = signedCache.get(path);
+  if (hit && hit.expires > Date.now() + 60_000) return hit.url;
+  const { data, error } = await supabase.storage.from(IMAGE_BUCKET).createSignedUrl(path, SIGNED_TTL_S);
+  if (error || !data?.signedUrl) {
+    console.warn('[PrescriptionStorage] Could not open image', error);
+    return '';
+  }
+  signedCache.set(path, { url: data.signedUrl, expires: Date.now() + SIGNED_TTL_S * 1000 });
+  return data.signedUrl;
+}
+
+/** Synchronous best guess (cached signed link or the value itself), for first render. */
+export function cachedImageSrc(value?: string): string {
+  if (!value) return '';
+  if (!isSupabaseImageRef(value)) return value;
+  const hit = signedCache.get(value.slice(REF_PREFIX.length));
+  return hit && hit.expires > Date.now() + 60_000 ? hit.url : '';
 }
