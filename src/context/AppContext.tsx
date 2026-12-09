@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useMemo, useCallback } from 'react';
 import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
-import { collection, doc, getDoc, getDocs, getDocsFromCache, onSnapshot, query, orderBy, limit, where, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, getDocsFromCache, getDocsFromServer, onSnapshot, query, orderBy, limit, where, Timestamp } from 'firebase/firestore';
 import { setDoc, updateDoc, deleteDoc, softDeleteBooking, CATALOG_META_ID, bumpCatalogVersion } from '../lib/firestoreWrites';
 import { loadLocalBookings, saveLocalBookings } from '../lib/bookingStore';
 import { readBackup } from '../lib/supabaseBackup';
@@ -168,21 +168,44 @@ const readDrugsCache = (): DrugsCache | null => {
   }
 };
 
+/** Drug list from the cache formats of earlier versions (display-only fallback). */
+const readLegacyDrugsCache = (): Drug[] => {
+  for (const key of ['rxnexus_drugs_cache_v2', 'rxnexus_drugs_cache_v1']) {
+    try {
+      const raw = localStorage.getItem(key);
+      const items = raw ? JSON.parse(raw)?.items : null;
+      if (Array.isArray(items) && items.length > 0) {
+        return items.filter((d: any) => d?.id && d.id !== CATALOG_META_ID && !d.isCatalogMeta);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return [];
+};
+
 const writeDrugsCache = (cache: DrugsCache) => {
   try {
-    localStorage.removeItem('rxnexus_drugs_cache_v1');
-    localStorage.removeItem('rxnexus_drugs_cache_v2');
+    // Older formats are removed only once a full current copy is saved.
+    if (cache.items.length > 0) {
+      localStorage.removeItem('rxnexus_drugs_cache_v1');
+      localStorage.removeItem('rxnexus_drugs_cache_v2');
+    }
     localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // Ignore storage quota errors
   }
 };
 
+// Firestore retries quota errors quietly instead of failing, so reads that must come from the
+// server use getDocsFromServer, which fails with 'unavailable' when the server does not answer
+// (quota used up, or offline). Both are handled the same way: use local data or the backup.
 const isQuotaExceededError = (err: unknown): boolean => {
   const code = (err as any)?.code;
   const msg = err instanceof Error ? err.message : String(err || '');
   return (
     code === 'resource-exhausted' ||
+    code === 'unavailable' ||
     /resource-exhausted|quota exceeded|free daily read units/i.test(msg)
   );
 };
@@ -370,7 +393,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         const q = useDelta
           ? query(collection(db, 'drugs'), where('updatedAt', '>', Timestamp.fromMillis(Math.max(0, syncMs - DRUGS_SYNC_MARGIN_MS))))
           : collection(db, 'drugs');
-        const snap = await getDocs(q);
+        const snap = await getDocsFromServer(q);
         snap.forEach((docSnap) => {
           const raw = docSnap.data() as Drug & { isCatalogMeta?: boolean; version?: any; deletedIds?: string[]; updatedAt?: any };
           if (docSnap.id === CATALOG_META_ID || raw.isCatalogMeta) {
@@ -395,9 +418,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           notifyQuotaExceeded();
           console.warn('[Drugs] Firestore read quota exceeded, using cached catalog.');
           if (!readDrugsCache()) {
-            const rows = await readBackup('drugs');
-            if (rows) {
-              setDrugs(rows.filter((r) => r?.id && r.id !== CATALOG_META_ID && !r.isCatalogMeta) as Drug[]);
+            // No current cache: show the older-format cache from before this version if the
+            // browser still has it, else the Supabase backup. Never replace the list with nothing.
+            const legacy = readLegacyDrugsCache();
+            if (legacy.length > 0) {
+              setDrugs((prev) => (prev.length > 0 ? prev : legacy));
+            } else {
+              const rows = await readBackup('drugs');
+              const list = (rows || []).filter((r) => r?.id && r.id !== CATALOG_META_ID && !r.isCatalogMeta) as Drug[];
+              if (list.length > 0) setDrugs((prev) => (prev.length > 0 ? prev : list));
             }
           }
         } else {
@@ -809,7 +838,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         if (local.lastSyncMs === null) {
           // First open on this device/browser: read the live window once.
           try {
-            const snap = await getDocs(query(collection(db, 'bookings'), where('dateOfUse', '>=', bookingsLiveCutoff)));
+            const snap = await getDocsFromServer(query(collection(db, 'bookings'), where('dateOfUse', '>=', bookingsLiveCutoff)));
             if (bookingsCancelled) return;
             liveMap.clear();
             let maxSeen = 0;
@@ -1037,7 +1066,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     if (olderListenersRef.current.has(key)) return false;
     let cancelled = false;
     olderListenersRef.current.set(key, () => { cancelled = true; });
-    getDocs(q).then((snap) => {
+    getDocsFromServer(q).then((snap) => {
       if (cancelled) return;
       const list: Booking[] = [];
       snap.forEach((docSnap) => list.push(normalizeBooking(docSnap.data(), docSnap.id)));
@@ -1157,7 +1186,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       let quotaHit = false;
       const readUsers = async (q: ReturnType<typeof query> | typeof usersRef) => {
         try {
-          return await getDocs(q);
+          return await getDocsFromServer(q);
         } catch (err) {
           if (!isQuotaExceededError(err)) throw err;
           quotaHit = true;
