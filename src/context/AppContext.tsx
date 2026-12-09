@@ -168,10 +168,29 @@ const readDrugsCache = (): DrugsCache | null => {
   }
 };
 
+/** Drug list from the cache formats of earlier versions (display-only fallback). */
+const readLegacyDrugsCache = (): Drug[] => {
+  for (const key of ['rxnexus_drugs_cache_v2', 'rxnexus_drugs_cache_v1']) {
+    try {
+      const raw = localStorage.getItem(key);
+      const items = raw ? JSON.parse(raw)?.items : null;
+      if (Array.isArray(items) && items.length > 0) {
+        return items.filter((d: any) => d?.id && d.id !== CATALOG_META_ID && !d.isCatalogMeta);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return [];
+};
+
 const writeDrugsCache = (cache: DrugsCache) => {
   try {
-    localStorage.removeItem('rxnexus_drugs_cache_v1');
-    localStorage.removeItem('rxnexus_drugs_cache_v2');
+    // Older formats are removed only once a full current copy is saved.
+    if (cache.items.length > 0) {
+      localStorage.removeItem('rxnexus_drugs_cache_v1');
+      localStorage.removeItem('rxnexus_drugs_cache_v2');
+    }
     localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // Ignore storage quota errors
@@ -395,9 +414,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           notifyQuotaExceeded();
           console.warn('[Drugs] Firestore read quota exceeded, using cached catalog.');
           if (!readDrugsCache()) {
-            const rows = await readBackup('drugs');
-            if (rows) {
-              setDrugs(rows.filter((r) => r?.id && r.id !== CATALOG_META_ID && !r.isCatalogMeta) as Drug[]);
+            // No current cache: show the older-format cache from before this version if the
+            // browser still has it, else the Supabase backup. Never replace the list with nothing.
+            const legacy = readLegacyDrugsCache();
+            if (legacy.length > 0) {
+              setDrugs((prev) => (prev.length > 0 ? prev : legacy));
+            } else {
+              const rows = await readBackup('drugs');
+              const list = (rows || []).filter((r) => r?.id && r.id !== CATALOG_META_ID && !r.isCatalogMeta) as Drug[];
+              if (list.length > 0) setDrugs((prev) => (prev.length > 0 ? prev : list));
             }
           }
         } else {
