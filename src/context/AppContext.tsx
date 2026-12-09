@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useMemo, useCallback } from 'react';
 import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
 import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, orderBy, limit, where, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, getDocsFromCache, onSnapshot, query, orderBy, limit, where, Timestamp } from 'firebase/firestore';
 import { setDoc, updateDoc, deleteDoc, softDeleteBooking, CATALOG_META_ID, bumpCatalogVersion } from '../lib/firestoreWrites';
 import { loadLocalBookings, saveLocalBookings } from '../lib/bookingStore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -138,37 +138,40 @@ const normalizeBooking = (data: any, id: string): Booking => {
   return b;
 };
 
-// Drugs catalog is kept in localStorage together with the catalog version it was read at.
-// A small version document (drugs/catalog-meta) changes whenever any drug changes, so a device
-// re-reads the whole catalog only when it really changed.
-const DRUGS_CACHE_KEY = 'rxnexus_drugs_cache_v2';
-// Used only until the version document exists (first deploy).
-const DRUGS_CACHE_TTL_MS = 30 * 60 * 1000;
+// Drugs catalog is kept in localStorage with the catalog version and the newest drug
+// `updatedAt` it has seen. A small version document (drugs/catalog-meta) changes whenever any
+// drug changes; a device then reads only the drugs changed since its copy (delta), and drops
+// drugs listed as deleted on the version document.
+const DRUGS_CACHE_KEY = 'rxnexus_drugs_cache_v3';
+const DRUGS_SYNC_MARGIN_MS = 2 * 60 * 1000;
 
-const readDrugsCache = (): { items: Drug[]; fresh: boolean; version: number | null; ownEdit: boolean } | null => {
+interface DrugsCache {
+  items: Drug[];
+  version: number | null;
+  syncMs: number;
+}
+
+const readDrugsCache = (): DrugsCache | null => {
   try {
     const raw = localStorage.getItem(DRUGS_CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { savedAt?: number; version?: number | null; items?: Drug[]; ownEdit?: boolean };
+    const parsed = JSON.parse(raw) as Partial<DrugsCache>;
     if (!Array.isArray(parsed?.items)) return null;
-    const fresh = typeof parsed.savedAt === 'number' && Date.now() - parsed.savedAt < DRUGS_CACHE_TTL_MS;
     return {
       items: parsed.items,
-      fresh,
       version: typeof parsed.version === 'number' ? parsed.version : null,
-      ownEdit: parsed.ownEdit === true,
+      syncMs: typeof parsed.syncMs === 'number' ? parsed.syncMs : 0,
     };
   } catch {
     return null;
   }
 };
 
-// ownEdit = this device just changed the catalog itself and already holds the result, so the
-// next version bump does not need a re-read.
-const writeDrugsCache = (items: Drug[], version: number | null, ownEdit = false) => {
+const writeDrugsCache = (cache: DrugsCache) => {
   try {
     localStorage.removeItem('rxnexus_drugs_cache_v1');
-    localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify({ savedAt: Date.now(), version, items, ownEdit }));
+    localStorage.removeItem('rxnexus_drugs_cache_v2');
+    localStorage.setItem(DRUGS_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // Ignore storage quota errors
   }
@@ -339,51 +342,53 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const updateDrugsStateAndCache = useCallback((updater: (prev: Drug[]) => Drug[]) => {
     setDrugs((prev) => {
       const next = updater(prev);
-      writeDrugsCache(next, readDrugsCache()?.version ?? null, true);
+      const cached = readDrugsCache();
+      // Keep version/syncMs: the coming version bump makes this device read just the changed drug.
+      writeDrugsCache({ items: next, version: cached?.version ?? null, syncMs: cached?.syncMs ?? 0 });
       return next;
     });
   }, []);
 
   // Empty dummy fetch functions for backward compatibility without breaking existing caller interfaces
   const fetchBookings = async () => {};
-  // Latest catalog version seen from drugs/catalog-meta (null = not known yet / not created yet).
+  // Latest catalog version and deleted ids seen on drugs/catalog-meta (null = not known yet).
   const catalogVersionRef = useRef<number | null>(null);
-  const fetchDrugs = useCallback(async (force = false) => {
-    if (!currentUser) return;
-    const cached = readDrugsCache();
-    const known = catalogVersionRef.current;
-    const cacheMatches = !!cached && (known !== null ? cached.version === known : cached.fresh || cached.version !== null);
-    if (!force && cached && cacheMatches) {
-      setDrugs(cached.items);
-      return;
-    }
-    if (cached && cached.items.length > 0) {
-      setDrugs((prev) => (prev.length > 0 ? prev : cached.items));
-    }
-    if (drugsFetchInFlightRef.current) {
-      return drugsFetchInFlightRef.current;
-    }
+  const catalogDeletedIdsRef = useRef<string[]>([]);
 
+  /** Read drugs from Firestore: the whole catalog ('full') or only drugs changed since the cache ('delta'). */
+  const syncDrugs = useCallback(async (mode: 'full' | 'delta') => {
+    if (drugsFetchInFlightRef.current) return drugsFetchInFlightRef.current;
     const req = (async () => {
       try {
-        const snap = await getDocs(collection(db, 'drugs'));
-        const list: Drug[] = [];
-        const seenDrugIds = new Set<string>();
+        const cached = readDrugsCache();
+        const useDelta = mode === 'delta' && !!cached;
+        const byId = new Map<string, Drug>();
+        if (useDelta) cached!.items.forEach((d) => byId.set(d.id, d));
+        let syncMs = useDelta ? cached!.syncMs : 0;
         let version: number | null = catalogVersionRef.current;
+        const q = useDelta
+          ? query(collection(db, 'drugs'), where('updatedAt', '>', Timestamp.fromMillis(Math.max(0, syncMs - DRUGS_SYNC_MARGIN_MS))))
+          : collection(db, 'drugs');
+        const snap = await getDocs(q);
         snap.forEach((docSnap) => {
-          const raw = docSnap.data() as Drug & { isCatalogMeta?: boolean; version?: any };
+          const raw = docSnap.data() as Drug & { isCatalogMeta?: boolean; version?: any; deletedIds?: string[]; updatedAt?: any };
           if (docSnap.id === CATALOG_META_ID || raw.isCatalogMeta) {
-            version = toMillis(raw.version) ?? version;
+            if (version === null) version = toMillis(raw.version) ?? null;
             return;
           }
-          const resolvedId = docSnap.id || raw.id;
-          if (resolvedId && !seenDrugIds.has(resolvedId)) {
-            seenDrugIds.add(resolvedId);
-            list.push({ ...raw, id: resolvedId });
-          }
+          const id = docSnap.id || raw.id;
+          if (!id) return;
+          const ms = toMillis(raw.updatedAt);
+          if (ms !== undefined && ms > syncMs) syncMs = ms;
+          const drug = { ...raw, id } as Drug;
+          if (ms === undefined) delete (drug as any).updatedAt;
+          else (drug as any).updatedAt = ms;
+          byId.set(id, drug);
         });
+        catalogDeletedIdsRef.current.forEach((id) => byId.delete(id));
+        const list = Array.from(byId.values());
         setDrugs(list);
-        writeDrugsCache(list, version);
+        writeDrugsCache({ items: list, version, syncMs });
       } catch (error) {
         if (isQuotaExceededError(error)) {
           notifyQuotaExceeded();
@@ -395,10 +400,19 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         drugsFetchInFlightRef.current = null;
       }
     })();
-
     drugsFetchInFlightRef.current = req;
     return req;
-  }, [currentUser?.id, notifyQuotaExceeded]);
+  }, [notifyQuotaExceeded]);
+
+  /** force = the Refresh button: re-read the whole catalog. Otherwise use the cache when it is current. */
+  const fetchDrugs = useCallback(async (force = false) => {
+    if (!currentUser) return;
+    const cached = readDrugsCache();
+    if (force || !cached) return syncDrugs('full');
+    setDrugs(cached.items);
+    const known = catalogVersionRef.current;
+    if (known !== null && cached.version !== known) return syncDrugs('delta');
+  }, [currentUser?.id, syncDrugs]);
   const fetchUsers = async () => {};
   const fetchLogs = async () => {};
 
@@ -834,22 +848,24 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const unsubCatalog = onSnapshot(doc(db, 'drugs', CATALOG_META_ID), (snap) => {
         if (snap.metadata.hasPendingWrites) return;
         if (!snap.exists()) {
-          // First run after deploy: create the version document, keep the old 30-minute cache rule.
+          // First run: create the version document.
           catalogVersionRef.current = null;
           void fetchDrugs(false);
           bumpCatalogVersion();
           return;
         }
-        const version = toMillis((snap.data() as any)?.version) ?? null;
+        const data = (snap.data() || {}) as any;
+        const version = toMillis(data.version) ?? null;
         catalogVersionRef.current = version;
+        catalogDeletedIdsRef.current = Array.isArray(data.deletedIds) ? data.deletedIds : [];
         const cached = readDrugsCache();
-        if (cached && cached.ownEdit && version !== null && (cached.version === null || version > cached.version)) {
-          // The change came from this device and the cache already has it.
-          writeDrugsCache(cached.items, version);
+        if (!cached) {
+          void syncDrugs('full');
+        } else if (cached.version !== version) {
+          void syncDrugs('delta');
+        } else {
           setDrugs(cached.items);
-          return;
         }
-        void fetchDrugs(!cached || cached.version !== version);
       }, (error) => {
         if (isQuotaExceededError(error)) {
           notifyQuotaExceeded();
@@ -940,7 +956,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         unsubOwing();
       };
     }
-  }, [currentUser?.role, currentUser?.id, bookingsLiveCutoff, fetchDrugs, notifyQuotaExceeded]);
+  }, [currentUser?.role, currentUser?.id, bookingsLiveCutoff, fetchDrugs, syncDrugs, notifyQuotaExceeded]);
 
   // ---- Admin data (all users, recent logs): only while a page that shows it is open ----
   const [adminFeedCounts, setAdminFeedCounts] = useState<{ users: number; logs: number }>({ users: 0, logs: 0 });
@@ -1111,14 +1127,25 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const matchUser = (u: User) =>
         u.username.trim().toLowerCase() === username.trim().toLowerCase() && u.password === password;
 
-      const exactSnap = await getDocs(query(usersRef, where('username', '==', username.trim())));
+      // When the daily read quota is used up, fall back to the copy of the user record that
+      // this device kept from an earlier login (Firestore local cache).
+      const readUsers = async (q: ReturnType<typeof query> | typeof usersRef) => {
+        try {
+          return await getDocs(q);
+        } catch (err) {
+          if (!isQuotaExceededError(err)) throw err;
+          notifyQuotaExceeded();
+          return await getDocsFromCache(q);
+        }
+      };
+      const exactSnap = await readUsers(query(usersRef, where('username', '==', username.trim())));
       exactSnap.forEach((docSnap) => {
         const u = docSnap.data() as User;
         if (matchUser(u)) matchedUser = u;
       });
 
       if (!matchedUser) {
-        const snap = await getDocs(usersRef);
+        const snap = await readUsers(usersRef);
         snap.forEach((docSnap) => {
           const u = docSnap.data() as User;
           if (matchUser(u)) matchedUser = u;

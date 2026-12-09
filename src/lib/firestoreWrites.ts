@@ -11,6 +11,7 @@ import {
   deleteDoc as fsDeleteDoc,
   doc,
   serverTimestamp,
+  arrayUnion,
   type DocumentReference,
   type SetOptions,
 } from 'firebase/firestore';
@@ -20,15 +21,26 @@ import { backupWrite } from './supabaseBackup';
 /** Document inside `drugs` that only carries the catalog version. Not a real drug. */
 export const CATALOG_META_ID = 'catalog-meta';
 
+// Bookings and drugs carry a server `updatedAt` so devices can ask only for what changed.
 const stamp = (ref: DocumentReference<any>, data: Record<string, any>) =>
-  ref.parent.id === 'bookings' ? { ...data, updatedAt: serverTimestamp() } : data;
+  ref.parent.id === 'bookings' || (ref.parent.id === 'drugs' && ref.id !== CATALOG_META_ID)
+    ? { ...data, updatedAt: serverTimestamp() }
+    : data;
 
 let catalogBumpTimer: ReturnType<typeof setTimeout> | null = null;
-/** Mark the drug catalog as changed (debounced, so bulk edits cost one write). */
-export const bumpCatalogVersion = () => {
+let pendingDeletedDrugIds: string[] = [];
+/**
+ * Mark the drug catalog as changed (debounced, so bulk edits cost one write).
+ * Deleted drug ids are listed on the version document so devices can drop them
+ * without re-reading the catalog.
+ */
+export const bumpCatalogVersion = (deletedDrugId?: string) => {
+  if (deletedDrugId) pendingDeletedDrugIds.push(deletedDrugId);
   if (catalogBumpTimer) clearTimeout(catalogBumpTimer);
   catalogBumpTimer = setTimeout(() => {
     catalogBumpTimer = null;
+    const deleted = pendingDeletedDrugIds;
+    pendingDeletedDrugIds = [];
     fsSetDoc(
       doc(db, 'drugs', CATALOG_META_ID),
       {
@@ -38,6 +50,7 @@ export const bumpCatalogVersion = () => {
         type: 'General',
         isCatalogMeta: true,
         version: serverTimestamp(),
+        ...(deleted.length > 0 ? { deletedIds: arrayUnion(...deleted) } : {}),
       },
       { merge: true }
     ).catch((err) => console.warn('[Drugs] Could not update catalog version', err));
@@ -45,7 +58,7 @@ export const bumpCatalogVersion = () => {
 };
 
 const afterWrite = (ref: DocumentReference<any>, data: Record<string, any> | null, opts: { merge?: boolean; deleted?: boolean }) => {
-  if (ref.parent.id === 'drugs' && ref.id !== CATALOG_META_ID) bumpCatalogVersion();
+  if (ref.parent.id === 'drugs' && ref.id !== CATALOG_META_ID) bumpCatalogVersion(opts.deleted ? ref.id : undefined);
   if (ref.id === CATALOG_META_ID) return;
   backupWrite(ref.parent.id, ref.id, data, opts);
 };
