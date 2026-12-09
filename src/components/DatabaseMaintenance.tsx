@@ -1,10 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp, useAdminFeed } from '../context/AppContext';
 import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2, History } from 'lucide-react';
-import { db } from '../lib/firebase';
-import { doc } from 'firebase/firestore';
-import { setDoc, updateDoc, softDeleteBooking } from '../lib/firestoreWrites';
-import { backupMany, isBackupEnabled } from '../lib/supabaseBackup';
+import { doc, setDoc, updateDoc, softDeleteBooking, fetchRows, rowToRecord } from '../lib/db';
+import { supabase } from '../lib/supabase';
 import {
   isStorageUrl,
   isBase64Image,
@@ -33,35 +31,52 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
     owingMeds,
     users
   } = useApp();
-  // Users are included in the Supabase backup (without passwords); the backup sign-in needs them.
-  useAdminFeed('users');
-
-  // Supabase backup of what is already loaded on this screen (costs no Firestore reads).
+  // Full export: every record from every table, as one JSON file (images are not included).
   const [isBackingUp, setIsBackingUp] = useState(false);
   const [backupResult, setBackupResult] = useState<string>('');
-  const runSupabaseBackup = async () => {
-    if (!isBackupEnabled()) {
-      setBackupResult(language === 'TH' ? 'ยังไม่ได้ตั้งค่า Supabase (supabase-config.json)' : 'Supabase is not configured (supabase-config.json)');
-      return;
-    }
+  const runFullExport = async () => {
     setIsBackingUp(true);
     setBackupResult('');
     try {
-      const nb = await backupMany('bookings', bookings as any);
-      const nd = await backupMany('drugs', drugs as any);
-      const no = await backupMany('owing_meds', owingMeds as any);
-      const nu = await backupMany('users', users as any);
+      const out: Record<string, any[]> = {};
+      for (const t of ['bookings', 'drugs', 'owing_meds', 'users', 'logs'] as const) {
+        const rows = await fetchRows(t);
+        out[t] = rows.map((r) => {
+          const rec = rowToRecord<any>(r);
+          delete rec.password;
+          return rec;
+        });
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), ...out })], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rxnexus_full_export_${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
       setBackupResult(
         language === 'TH'
-          ? `สำรองแล้ว: ใบจอง ${nb}, ยา ${nd}, ยาค้างจ่าย ${no}, ผู้ใช้ ${nu} รายการ`
-          : `Backed up: ${nb} bookings, ${nd} drugs, ${no} owing records, ${nu} users`
+          ? `ส่งออกแล้ว: ใบจอง ${out.bookings.length}, ยา ${out.drugs.length}, ยาค้างจ่าย ${out.owing_meds.length}, ผู้ใช้ ${out.users.length}, log ${out.logs.length} รายการ`
+          : `Exported ${out.bookings.length} bookings, ${out.drugs.length} drugs, ${out.owing_meds.length} owing records, ${out.users.length} users, ${out.logs.length} logs`
       );
     } catch (err: any) {
-      setBackupResult((language === 'TH' ? 'สำรองไม่สำเร็จ: ' : 'Backup failed: ') + (err?.message || String(err)));
+      setBackupResult((language === 'TH' ? 'ส่งออกไม่สำเร็จ: ' : 'Export failed: ') + (err?.message || String(err)));
     } finally {
       setIsBackingUp(false);
     }
   };
+
+  // Space used on the free plan (database 500 MB, images 1 GB).
+  const [usage, setUsage] = useState<{ database_bytes: number; image_bytes: number; image_count: number } | null>(null);
+  useEffect(() => {
+    supabase.rpc('rx_usage').then(({ data }) => {
+      if (data) setUsage(data as any);
+    });
+  }, [bookings.length]);
+  const mb = (n?: number) => ((n || 0) / (1024 * 1024)).toFixed(1);
 
   const [isProcessing, setIsProcessing] = useState(false);
 
@@ -82,11 +97,11 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
   }, [selectedYear, selectedMonth, bookingsLiveCutoff, ensureBookingsRange]);
 
   // Keep record, clear old prescriptionImage states
-  const [clearImageMonths, setClearImageMonths] = useState<1 | 2 | 3>(1);
+  const [clearImageMonths, setClearImageMonths] = useState<number>(12);
   const [onlyCompletedForImageClear, setOnlyCompletedForImageClear] = useState<boolean>(true);
   const [showClearImagesConfirm, setShowClearImagesConfirm] = useState(false);
 
-  // Migrate Base64 -> Firebase Storage states
+  // Migrate Base64 -> Supabase Storage states
   const [isMigratingStorage, setIsMigratingStorage] = useState(false);
   const [migrateProgress, setMigrateProgress] = useState<{ current: number; total: number } | null>(null);
   const [storageRuleHint, setStorageRuleHint] = useState<string>('');
@@ -223,13 +238,13 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
         let importCount = 0;
         for (const item of parsed) {
           if (item && item.id && item.patientName) {
-            await setDoc(doc(db, 'bookings', item.id), item);
+            await setDoc(doc('bookings', item.id), item);
             importCount++;
           }
         }
 
         const logId = 'log-' + Date.now();
-        await setDoc(doc(db, 'logs', logId), {
+        await setDoc(doc('logs', logId), {
           id: logId,
           timestamp: new Date().toISOString(),
           userId: currentUser?.id || 'system',
@@ -318,7 +333,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
         if (isStorageUrl(b.prescriptionImage)) {
           await deletePrescriptionFromStorage(b.prescriptionImage);
         }
-        await updateDoc(doc(db, 'bookings', b.id), {
+        await updateDoc(doc('bookings', b.id), {
           prescriptionImage: '',
           imageClearedAt: nowIso,
           imageClearedBy: operatorName
@@ -327,7 +342,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
       }
 
       const logId = 'log-' + Date.now();
-      await setDoc(doc(db, 'logs', logId), {
+      await setDoc(doc('logs', logId), {
         id: logId,
         timestamp: nowIso,
         userId: currentUser?.id || 'system',
@@ -356,12 +371,12 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
     }
   };
 
-  // Execute: Migrate legacy Base64 images in Firestore into Firebase Storage URLs
+  // Execute: Migrate legacy Base64 images in database into Supabase Storage URLs
   const executeMigrateBase64ToStorage = async () => {
     const base64Targets = bookings.filter((b) => isBase64Image(b.prescriptionImage));
     if (base64Targets.length === 0) {
       spawnAlert(
-        language === 'TH' ? 'ไม่มีรูป Base64 ค้างใน Firestore แล้ว' : 'No Base64 images pending migration.',
+        language === 'TH' ? 'ไม่มีรูป Base64 ค้างในฐานข้อมูล แล้ว' : 'No Base64 images pending migration.',
         'info'
       );
       return;
@@ -392,13 +407,13 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
             const errDetail = uploadRes.error || 'Unknown error';
             setStorageRuleHint(
               language === 'TH'
-                ? `Firebase Storage ยังไม่เปิดสิทธิ์เขียนไฟล์ (${errDetail}) — กรุณาเปิดใช้ Storage และนำกติกาจากไฟล์ storage.rules ไปวางใน Firebase Console > Storage > Rules ก่อนครับ`
-                : `Firebase Storage upload blocked (${errDetail}). Please enable Firebase Storage & apply rules from storage.rules in Firebase Console.`
+                ? `Supabase Storage ยังไม่เปิดสิทธิ์เขียนไฟล์ (${errDetail}) — กรุณารันไฟล์ supabase/schema.sql ใน Supabase SQL Editor ก่อนครับ`
+                : `Supabase Storage upload blocked (${errDetail}). Please run supabase/schema.sql in the Supabase SQL Editor.`
             );
             spawnAlert(
               language === 'TH'
-                ? 'ไม่สามารถอัปโหลดขึ้น Firebase Storage ได้ (ข้อมูลเดิมปลอดภัย ไม่มีการแก้ไข)'
-                : 'Firebase Storage unavailable. Existing images remain intact in Firestore.',
+                ? 'ไม่สามารถอัปโหลดขึ้น Supabase Storage ได้ (ข้อมูลเดิมปลอดภัย ไม่มีการแก้ไข)'
+                : 'Supabase Storage unavailable. Existing images remain intact in database.',
               'error'
             );
             return;
@@ -406,7 +421,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
           continue;
         }
 
-        await updateDoc(doc(db, 'bookings', target.id), {
+        await updateDoc(doc('bookings', target.id), {
           prescriptionImage: uploadRes.url
         });
         migratedCount++;
@@ -414,20 +429,20 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
 
       if (migratedCount > 0) {
         const logId = 'log-' + Date.now();
-        await setDoc(doc(db, 'logs', logId), {
+        await setDoc(doc('logs', logId), {
           id: logId,
           timestamp: new Date().toISOString(),
           userId: currentUser?.id || 'system',
           userName: currentUser?.name || 'Admin',
           userRole: currentUser?.role || 'Admin',
-          action: 'Migrate Images to Firebase Storage',
-          details: `Migrated ${migratedCount} prescription images from Firestore Base64 to Firebase Storage URLs.`
+          action: 'Migrate Images to Supabase Storage',
+          details: `Migrated ${migratedCount} prescription images from Base64 in records to Supabase Storage URLs.`
         });
 
         spawnAlert(
           language === 'TH'
-            ? `ย้ายรูปไป Firebase Storage สำเร็จ ${migratedCount} รายการ! Firestore เหลือเก็บเฉพาะ URL`
-            : `Migrated ${migratedCount} images to Firebase Storage URLs!`,
+            ? `ย้ายรูปไป Supabase Storage สำเร็จ ${migratedCount} รายการ! database เหลือเก็บเฉพาะ URL`
+            : `Migrated ${migratedCount} images to Supabase Storage URLs!`,
           'success'
         );
       }
@@ -467,7 +482,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
       }
 
       const logId = 'log-' + Date.now();
-      await setDoc(doc(db, 'logs', logId), {
+      await setDoc(doc('logs', logId), {
         id: logId,
         timestamp: new Date().toISOString(),
         userId: currentUser?.id || 'system',
@@ -502,8 +517,8 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
               </h2>
               <p className="text-sm text-slate-500 mt-1">
                 {language === 'TH'
-                  ? 'เก็บรูปบน Firebase Storage (URL) ล้างเฉพาะรูปเก่าโดยคงประวัติการจองครบถ้วน และสำรองข้อมูลรายเดือน'
-                  : 'Store prescription images via Firebase Storage URLs, clear old images while keeping records intact, and backup monthly.'}
+                  ? 'เก็บรูปบน Supabase Storage  ล้างเฉพาะรูปเก่าโดยคงประวัติการจองครบถ้วน และสำรองข้อมูลรายเดือน'
+                  : 'Store prescription images via Supabase Storage URLs, clear old images while keeping records intact, and backup monthly.'}
               </p>
             </div>
           </div>
@@ -532,44 +547,47 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
           </div>
         </div>
 
-        {/* Supabase backup copy */}
+        {/* Full export + space used */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-emerald-50/40 p-4 rounded-2xl border border-emerald-200/80">
           <div className="text-xs text-slate-600 space-y-1">
             <p className="font-bold text-slate-800">
-              {language === 'TH' ? 'สำรองข้อมูลไป Supabase' : 'Supabase backup'}
-              <span className={`ml-2 px-2 py-0.5 rounded-md text-[10px] ${isBackupEnabled() ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
-                {isBackupEnabled() ? (language === 'TH' ? 'เปิดอยู่' : 'On') : (language === 'TH' ? 'ยังไม่ตั้งค่า' : 'Not configured')}
-              </span>
+              {language === 'TH' ? 'ส่งออกข้อมูลทั้งหมด และพื้นที่ที่ใช้' : 'Export all data, space used'}
             </p>
             <p>
               {language === 'TH'
-                ? 'ทุกการบันทึก/แก้ไขจะส่งสำเนาไป Supabase อัตโนมัติ (ไม่รวมรูปใบสั่งยาและรหัสผ่าน) ปุ่มนี้ใช้สำรองข้อมูลที่โหลดอยู่ในหน้านี้ทั้งหมดครั้งเดียว ไม่กิน Read ของ Firestore เพิ่ม ถ้าต้องการสำรองประวัติทั้งหมด ให้กด "โหลดประวัติทั้งหมด" ก่อน'
-                : 'Every save is copied to Supabase automatically (no prescription images or passwords). This button copies everything already loaded here, with no extra Firestore reads. Load full history first to include it.'}
+                ? 'แผนฟรีของ Supabase ไม่มีไฟล์สำรองให้ดาวน์โหลด แนะนำให้กดส่งออกเก็บไว้เดือนละครั้ง (ไฟล์ JSON ทุกตาราง ไม่รวมรูปใบสั่งยาและรหัสผ่าน)'
+                : 'The free Supabase plan has no downloadable backups. Export once a month (JSON of every table, without images or passwords).'}
             </p>
+            {usage && (
+              <p className="font-mono text-[11px] text-slate-700">
+                {language === 'TH' ? 'ฐานข้อมูล' : 'Database'} {mb(usage.database_bytes)} / 500 MB ·{' '}
+                {language === 'TH' ? 'รูป' : 'Images'} {usage.image_count} ({mb(usage.image_bytes)} / 1024 MB)
+              </p>
+            )}
             {backupResult && <p className="font-semibold text-slate-700">{backupResult}</p>}
           </div>
           <button
             type="button"
             disabled={isBackingUp}
-            onClick={runSupabaseBackup}
+            onClick={runFullExport}
             className="shrink-0 inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
           >
             {isBackingUp
-              ? (language === 'TH' ? 'กำลังสำรอง...' : 'Backing up...')
-              : (language === 'TH' ? `สำรองข้อมูลที่โหลดอยู่ (${bookings.length} ใบจอง)` : `Back up loaded data (${bookings.length} bookings)`)}
+              ? (language === 'TH' ? 'กำลังส่งออก...' : 'Exporting...')
+              : (language === 'TH' ? 'ส่งออกข้อมูลทั้งหมด (JSON)' : 'Export all data (JSON)')}
           </button>
         </div>
 
         {/* Live Cloud Image & Storage Breakdown */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200/80">
           <div className="bg-white p-3 rounded-xl border border-slate-200">
-            <span className="text-[11px] font-bold text-slate-400 block">รูปใน Firebase Storage (URL)</span>
+            <span className="text-[11px] font-bold text-slate-400 block">รูปใน Supabase Storage </span>
             <span className="text-lg font-extrabold text-emerald-600 font-mono">
               {storageStats.storageUrlCount} <span className="text-xs font-sans text-slate-500">รายการ</span>
             </span>
           </div>
           <div className="bg-white p-3 rounded-xl border border-slate-200">
-            <span className="text-[11px] font-bold text-slate-400 block">รูป Base64 ใน Firestore</span>
+            <span className="text-[11px] font-bold text-slate-400 block">รูป Base64 ในฐานข้อมูล</span>
             <span className="text-lg font-extrabold text-amber-600 font-mono">
               {storageStats.base64Count} <span className="text-xs font-sans text-slate-500">(~{storageStats.base64MB} MB)</span>
             </span>
@@ -588,7 +606,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
           </div>
         </div>
 
-        {/* Section 1: Long-Term Space Saving (Keep Record Clear Image + Migrate to Firebase Storage) */}
+        {/* Section 1: Long-Term Space Saving (Keep Record Clear Image + Migrate to Supabase Storage) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Card A: Keep Record, Clear Old Prescription Image */}
           <div className="border border-emerald-200 bg-emerald-50/35 p-6 rounded-2xl flex flex-col gap-4">
@@ -617,12 +635,13 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
                 </label>
                 <select
                   value={clearImageMonths}
-                  onChange={(e) => setClearImageMonths(Number(e.target.value) as 1 | 2 | 3)}
+                  onChange={(e) => setClearImageMonths(Number(e.target.value))}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded-lg text-xs font-bold text-slate-700"
                 >
-                  <option value={1}>เก่ากว่า 1 เดือน (1 Month+)</option>
-                  <option value={2}>เก่ากว่า 2 เดือน (2 Months+)</option>
-                  <option value={3}>เก่ากว่า 3 เดือน (3 Months+)</option>
+                  <option value={6}>เก่ากว่า 6 เดือน (6 Months+)</option>
+                  <option value={12}>เก่ากว่า 12 เดือน (12 Months+)</option>
+                  <option value={18}>เก่ากว่า 18 เดือน (18 Months+)</option>
+                  <option value={24}>เก่ากว่า 24 เดือน (24 Months+)</option>
                 </select>
               </div>
 
@@ -666,7 +685,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
             </button>
           </div>
 
-          {/* Card B: Firebase Storage URL Mode & Migration */}
+          {/* Card B: Supabase Storage URL Mode & Migration */}
           <div className="border border-sky-200 bg-sky-50/35 p-6 rounded-2xl flex flex-col gap-4">
             <div className="flex items-center gap-3">
               <div className="p-2 bg-sky-100 rounded-lg text-sky-700">
@@ -674,7 +693,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
               </div>
               <div>
                 <h3 className="font-bold text-slate-800 text-base">
-                  {language === 'TH' ? 'เก็บรูปบน Firebase Storage (URL Only)' : 'Firebase Storage URL Mode'}
+                  {language === 'TH' ? 'เก็บรูปบน Supabase Storage (URL Only)' : 'Supabase Storage URL Mode'}
                 </h3>
                 <span className="text-[11px] text-sky-700 font-semibold">ทำงานอัตโนมัติทุกใบจองใหม่ + ย้ายรูปเก่าได้</span>
               </div>
@@ -682,8 +701,8 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
 
             <p className="text-xs text-slate-600 leading-relaxed">
               {language === 'TH'
-                ? 'เมื่อจองยาใหม่ ระบบจะอัปโหลดรูปที่บีบอัดแล้วไปยัง Firebase Storage และบันทึกเฉพาะลิงก์ URL ลงใน Firestore ทำให้โหลดตาราง Dashboard เร็วขึ้นมาก (และหาก Storage ยังไม่เปิดสิทธิ์ ระบบจะสลับเก็บ Base64 สำรองให้อัตโนมัติไม่ให้ข้อมูลหาย)'
-                : 'New bookings upload compressed JPEG images to Firebase Storage and store only the lightweight URL in Firestore (with automatic Base64 fallback).'}
+                ? 'เมื่อจองยาใหม่ ระบบจะอัปโหลดรูปที่บีบอัดแล้วไปยัง Supabase Storage และบันทึกเฉพาะลิงก์ URL ลงในฐานข้อมูล ทำให้โหลดตาราง Dashboard เร็วขึ้นมาก (และหาก Storage ยังไม่เปิดสิทธิ์ ระบบจะสลับเก็บ Base64 สำรองให้อัตโนมัติไม่ให้ข้อมูลหาย)'
+                : 'New bookings upload compressed JPEG images to Supabase Storage and store only the lightweight URL in database (with automatic Base64 fallback).'}
             </p>
 
             <div className="w-full bg-white border border-sky-100 rounded-xl p-3 space-y-1.5 text-xs">
@@ -705,7 +724,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
 
             {migrateProgress && (
               <div className="bg-white border border-sky-200 rounded-xl p-2.5 text-xs font-mono text-sky-700 flex items-center justify-between">
-                <span>กำลังอัปโหลดขึ้น Firebase Storage...</span>
+                <span>กำลังอัปโหลดขึ้น Supabase Storage...</span>
                 <span className="font-bold">{migrateProgress.current} / {migrateProgress.total}</span>
               </div>
             )}
@@ -772,7 +791,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
             <p className="text-sm text-slate-600 flex-1">
               {language === 'TH'
                 ? 'ลบข้อมูลรายการจองยาทั้งแถวที่มี Date of Use เกิน 6 เดือนย้อนหลัง เพื่อประหยัดพื้นที่จัดเก็บบน Cloud (โปรด Export JSON/CSV ก่อนลบ)'
-                : 'Permanently delete bookings with a "Date of Use" older than 6 months to free up cloud Firestore limits.'}
+                : 'Permanently delete bookings with a "Date of Use" older than 6 months to free up cloud database limits.'}
             </p>
             <div className="w-full bg-white border border-red-100 rounded-lg p-3 text-sm text-slate-700 font-mono flex justify-between items-center">
               <span className="flex items-center gap-2"><Calendar className="w-4 h-4" /> 6+ Months (Target):</span>

@@ -5,6 +5,7 @@ import { BookingMedication, Drug, BorrowedMedicationInfo, normalizePatientNamePr
 import { Plus, Trash, Image as ImageIcon, CheckCircle, Search, HelpCircle, X, Printer, Check, Copy, ChevronDown, ZoomIn, ZoomOut, RotateCcw, Maximize2, Eye, AlertTriangle, ArrowRight } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
 import { compressImage } from '../utils/imageCompressor';
+import PrescriptionImg from './PrescriptionImg';
 
 const PREDEFINED_DEPARTMENTS = [
   {
@@ -1980,8 +1981,8 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                 className="w-48 h-48 md:w-56 md:h-56 mx-auto rounded-xl overflow-hidden border-2 border-blue-200 bg-slate-900 shadow-md relative flex items-center justify-center group"
                 onClick={(e) => e.stopPropagation()}
               >
-                <img
-                  src={imageEncoded}
+                <PrescriptionImg
+                  value={imageEncoded}
                   alt="prescription scan"
                   className="max-w-full max-h-full object-contain transition-transform duration-200 ease-out"
                   style={{ transform: `scale(${zoomLevel})` }}
@@ -2443,8 +2444,8 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
             onClick={(e) => e.stopPropagation()}
           >
             <div className="min-w-full min-h-full w-max h-max flex items-center justify-center p-4 sm:p-6">
-              <img
-                src={imageEncoded}
+              <PrescriptionImg
+                value={imageEncoded}
                 alt="Prescription document full preview"
                 draggable={false}
                 onLoad={(e) => {
