@@ -4,6 +4,7 @@ import { db, auth, OperationType, handleFirestoreError } from '../lib/firebase';
 import { collection, doc, getDoc, getDocs, getDocsFromCache, onSnapshot, query, orderBy, limit, where, Timestamp } from 'firebase/firestore';
 import { setDoc, updateDoc, deleteDoc, softDeleteBooking, CATALOG_META_ID, bumpCatalogVersion } from '../lib/firestoreWrites';
 import { loadLocalBookings, saveLocalBookings } from '../lib/bookingStore';
+import { readBackup } from '../lib/supabaseBackup';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import { preparePrescriptionImageForSave, deletePrescriptionFromStorage, isStorageUrl } from '../utils/prescriptionStorage';
@@ -393,6 +394,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         if (isQuotaExceededError(error)) {
           notifyQuotaExceeded();
           console.warn('[Drugs] Firestore read quota exceeded, using cached catalog.');
+          if (!readDrugsCache()) {
+            const rows = await readBackup('drugs');
+            if (rows) {
+              setDrugs(rows.filter((r) => r?.id && r.id !== CATALOG_META_ID && !r.isCatalogMeta) as Drug[]);
+            }
+          }
         } else {
           console.error('[Drugs] Failed to fetch catalog:', error);
         }
@@ -825,6 +832,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           } catch (error) {
             if (isQuotaExceededError(error)) {
               notifyQuotaExceeded();
+              // Show the Supabase backup (read-only) until the quota resets. Not saved locally,
+              // so the next open after the reset reads Firestore as usual.
+              const rows = await readBackup('bookings', bookingsLiveCutoff);
+              if (rows && !bookingsCancelled) {
+                rows.forEach((r) => {
+                  if (!r?.id || r.deleted) return;
+                  const b = normalizeBooking(r, String(r.id));
+                  liveMap.set(b.id, b);
+                  seedBookingRefs(b);
+                });
+                publishBookings();
+              }
               return;
             }
             handleFirestoreError(error, OperationType.LIST, 'bookings');
@@ -926,6 +945,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }, (error) => {
         if (isQuotaExceededError(error)) {
           notifyQuotaExceeded();
+          readBackup('owing_meds').then((rows) => {
+            if (!rows) return;
+            const list = rows.filter((r) => r?.id && r.resolved === false) as OwingMedication[];
+            list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+            setOwingMeds((prev) => (prev.length > 0 ? prev : list));
+          });
           return;
         }
         handleFirestoreError(error, OperationType.LIST, 'owing_meds');
@@ -1129,11 +1154,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
       // When the daily read quota is used up, fall back to the copy of the user record that
       // this device kept from an earlier login (Firestore local cache).
+      let quotaHit = false;
       const readUsers = async (q: ReturnType<typeof query> | typeof usersRef) => {
         try {
           return await getDocs(q);
         } catch (err) {
           if (!isQuotaExceededError(err)) throw err;
+          quotaHit = true;
           notifyQuotaExceeded();
           return await getDocsFromCache(q);
         }
@@ -1152,8 +1179,29 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         });
       }
 
+      if (!matchedUser && quotaHit) {
+        // Read quota used up and this device has no copy of the user: check the password with
+        // Firebase Auth (no Firestore reads) and take the profile from the Supabase backup.
+        try {
+          const email = `${username.trim().toLowerCase()}@rxnexus.com`;
+          await signInWithEmailAndPassword(auth, email, password);
+          const rows = await readBackup('users');
+          const profile = rows?.find((u) => (u.username || '').trim().toLowerCase() === username.trim().toLowerCase());
+          if (profile) matchedUser = profile as User;
+        } catch (authErr) {
+          console.warn('[Login] Backup sign-in failed', authErr);
+        }
+      }
+
       if (!matchedUser) {
-        return { success: false, error: 'Invalid User ID / Username or Password!' };
+        return {
+          success: false,
+          error: quotaHit
+            ? (language === 'TH'
+              ? 'โควตาการอ่านข้อมูลวันนี้เต็ม และไม่สามารถยืนยันผู้ใช้จากข้อมูลสำรองได้ กรุณาลองใหม่หลัง 15:00 น. หรือใช้เครื่องที่เคยเข้าสู่ระบบแล้ว'
+              : 'Daily read quota is used up and the backup sign-in failed. Try after 15:00 ICT or use a device that has signed in before.')
+            : 'Invalid User ID / Username or Password!'
+        };
       }
 
       if ((matchedUser as User).approved === false) {

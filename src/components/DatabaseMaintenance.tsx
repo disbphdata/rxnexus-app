@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useApp } from '../context/AppContext';
+import { useApp, useAdminFeed } from '../context/AppContext';
 import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2, History } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { doc } from 'firebase/firestore';
@@ -30,8 +30,11 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
     bookingsLiveCutoff,
     ensureBookingsRange,
     drugs,
-    owingMeds
+    owingMeds,
+    users
   } = useApp();
+  // Users are included in the Supabase backup (without passwords); the backup sign-in needs them.
+  useAdminFeed('users');
 
   // Supabase backup of what is already loaded on this screen (costs no Firestore reads).
   const [isBackingUp, setIsBackingUp] = useState(false);
@@ -47,10 +50,11 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
       const nb = await backupMany('bookings', bookings as any);
       const nd = await backupMany('drugs', drugs as any);
       const no = await backupMany('owing_meds', owingMeds as any);
+      const nu = await backupMany('users', users as any);
       setBackupResult(
         language === 'TH'
-          ? `สำรองแล้ว: ใบจอง ${nb}, ยา ${nd}, ยาค้างจ่าย ${no} รายการ`
-          : `Backed up: ${nb} bookings, ${nd} drugs, ${no} owing records`
+          ? `สำรองแล้ว: ใบจอง ${nb}, ยา ${nd}, ยาค้างจ่าย ${no}, ผู้ใช้ ${nu} รายการ`
+          : `Backed up: ${nb} bookings, ${nd} drugs, ${no} owing records, ${nu} users`
       );
     } catch (err: any) {
       setBackupResult((language === 'TH' ? 'สำรองไม่สำเร็จ: ' : 'Backup failed: ') + (err?.message || String(err)));
