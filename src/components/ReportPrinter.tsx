@@ -1,12 +1,46 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { Booking, formatDateToDMY } from '../types';
+import { Booking, Drug, formatDateToDMY } from '../types';
 import { Printer, Calendar, FileText, Filter, CheckCircle, Eye, ArrowLeft, BookOpen, Check, X, Receipt } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
 
+// Oral forms: Pharmacy IV does not request these with the chemo list.
+const ORAL_FORM_PATTERN = /\b(tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b|film-coated/i;
+
+// Premedication and supportive drugs given around chemo, not the chemo itself.
+// Matched against the drug name, case-insensitive. Add names here as needed.
+const PREMED_KEYWORDS = [
+  // antiemetics
+  'akynzeo', 'netupitant', 'ondansetron', 'onsia', 'zofran', 'granisetron', 'kytril', 'palonosetron', 'aloxi',
+  'aprepitant', 'fosaprepitant', 'emend', 'metoclopramide', 'plasil', 'domperidone',
+  // steroids
+  'dexamethasone', 'dexa ', 'hydrocortisone', 'solu-cortef', 'methylprednisolone', 'solu-medrol', 'prednisolone',
+  // antihistamines / acid suppression
+  'chlorpheniramine', 'cpm', 'diphenhydramine', 'benadryl', 'ranitidine', 'famotidine', 'omeprazole', 'pantoprazole', 'esomeprazole', 'nexium',
+  // analgesic premed
+  'paracetamol', 'acetaminophen',
+  // G-CSF and other supportive care
+  'filgrastim', 'pegfilgrastim', 'neukine', 'pelgraz', 'zarzio', 'lonquex', 'neulasta', 'leucogen',
+  'zoledronic', 'zometa', 'denosumab', 'prolia', 'xgeva', 'mesna', 'uromitexan', 'allopurinol',
+];
+
+export function isPremedDrugName(name: string): boolean {
+  const n = ` ${name.toLowerCase()} `;
+  return PREMED_KEYWORDS.some((k) => n.includes(k));
+}
+
+export function isOralFormDrugName(name: string): boolean {
+  return ORAL_FORM_PATTERN.test(name);
+}
+
+/** Chemo line for the Pharmacy IV list: an Oncology drug that is not premed/supportive and not a tablet or capsule. */
+export function isChemoLine(name: string, type: string | undefined): boolean {
+  return type === 'Oncology' && !isPremedDrugName(name) && !isOralFormDrugName(name);
+}
+
 export default function ReportPrinter({ singleBooking, onClose }: { singleBooking?: Booking, onClose?: () => void }) {
-  const { bookings, language, currentUser, updateBooking, owingMeds, toggleMedicineOwing, selectedPharmacyLocation, setSelectedPharmacyLocation, ensureBookingsRange } = useApp();
+  const { bookings, drugs, language, currentUser, updateBooking, owingMeds, toggleMedicineOwing, selectedPharmacyLocation, setSelectedPharmacyLocation, ensureBookingsRange } = useApp();
   const t = i18n[language];
 
   const formatTimestamp = (isoStr?: string) => {
@@ -143,6 +177,48 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
   });
 
   const summaryList = Object.values(aggregatedMeds);
+
+  // ---- Pick which lines to print (e.g. Pharmacy IV prints chemo only) ----
+  // A line is one medication of one booking. When any line is ticked, the
+  // printed batch report shows only the ticked lines.
+  const [selectedLineKeys, setSelectedLineKeys] = useState<Set<string>>(() => new Set());
+  const lineKey = (bookingId: string, medIdx: number) => `${bookingId}#${medIdx}`;
+  const drugTypeById = React.useMemo(() => {
+    const map = new Map<string, Drug['type']>();
+    drugs.forEach((d) => map.set(d.id, d.type));
+    return map;
+  }, [drugs]);
+
+  const allLineKeys = activeBookings.flatMap((b) => b.medications.map((_, i) => lineKey(b.id, i)));
+  const selectedVisibleCount = allLineKeys.filter((k) => selectedLineKeys.has(k)).length;
+  const hasLineSelection = selectedVisibleCount > 0;
+
+  const toggleLine = (key: string) => {
+    setSelectedLineKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
+  const selectAllLines = () => setSelectedLineKeys(new Set(allLineKeys));
+  const clearLineSelection = () => setSelectedLineKeys(new Set());
+  const selectChemoLines = () => {
+    const keys = new Set<string>();
+    activeBookings.forEach((b) => {
+      b.medications.forEach((m, i) => {
+        const type = drugTypeById.get(m.drugId) || b.mode;
+        if (isChemoLine(m.drugName, type)) keys.add(lineKey(b.id, i));
+      });
+    });
+    setSelectedLineKeys(keys);
+  };
+
+  // Bookings as they go on the printed batch report: only ticked lines when any are ticked.
+  const printBookings: Booking[] = hasLineSelection
+    ? activeBookings
+        .map((b) => ({ ...b, medications: b.medications.filter((_, i) => selectedLineKeys.has(lineKey(b.id, i))) }))
+        .filter((b) => b.medications.length > 0)
+    : activeBookings;
 
   // Trigger HTML printing by extracting the printable area and casting it inside a custom styles-retaining popup window
   const handlePrint = () => {
@@ -329,6 +405,13 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                   ? 'ตรวจสอบความถูกต้อง ทรงเอกสารขนาด A4 แล้วกดเรียกปริ้นภายนอก'
                   : 'Check parameters, adjust layout, and trigger browser print dialog.'}
               </p>
+              {isBulkReport && reportScope === 'aggregate' && hasLineSelection && (
+                <p className="text-[10.5px] text-blue-700 font-black leading-none mt-1.5">
+                  {language === 'TH'
+                    ? `✔ พิมพ์เฉพาะ ${selectedVisibleCount} รายการที่ติ๊กไว้ (จากทั้งหมด ${allLineKeys.length})`
+                    : `✔ Printing only ${selectedVisibleCount} ticked lines (of ${allLineKeys.length})`}
+                </p>
+              )}
             </div>
           </div>
 
@@ -906,7 +989,7 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                     </div>
                     <div>
                       • {language === 'TH' ? 'รวมยอดใบจองคิว:' : 'Total Linked Profiles:'}{' '}
-                      <span className="font-bold text-slate-800">{activeBookings.length} bookings</span>
+                      <span className="font-bold text-slate-800">{printBookings.length} bookings</span>
                     </div>
                     <div>
                       • {language === 'TH' ? 'สถานะตรวจสอบเบิกจ่าย:' : 'Logistics Voucher Status:'}{' '}
@@ -914,6 +997,14 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                         Active Aggregate Sourcing
                       </span>
                     </div>
+                    {hasLineSelection && (
+                      <div>
+                        • {language === 'TH' ? 'พิมพ์เฉพาะรายการที่เลือก:' : 'Selected lines only:'}{' '}
+                        <span className="font-bold text-slate-800">
+                          {selectedVisibleCount} / {allLineKeys.length} {language === 'TH' ? 'รายการ' : 'lines'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -921,7 +1012,7 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                 {(() => {
                   // Find all unique locations within active bookings
                   const activeLocs = Array.from(new Set<string>(
-                    activeBookings.map(b => (b.pharmacyLocation || '').trim())
+                    printBookings.map(b => (b.pharmacyLocation || '').trim())
                   )).sort((a, b) => {
                     if (!a) return 1;
                     if (!b) return -1;
@@ -937,7 +1028,7 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                   }
 
                   return activeLocs.map((locKey, locIdx) => {
-                    const locBookings = activeBookings.filter(b => (b.pharmacyLocation || '').trim() === locKey);
+                    const locBookings = printBookings.filter(b => (b.pharmacyLocation || '').trim() === locKey);
                     if (locBookings.length === 0) return null;
 
                     // Local aggregated medicine totals for this room
@@ -1350,7 +1441,9 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
             <Printer className="w-4 h-4" />
             {reportScope === 'patient'
               ? (language === 'TH' ? 'พิมพ์รายงานคนไข้นี้ PDF' : 'Print Patient Report')
-              : (language === 'TH' ? 'พิมพ์รายงานรวม PDF' : 'Print Batch Report')}
+              : hasLineSelection
+                ? (language === 'TH' ? `พิมพ์เฉพาะที่ติ๊ก (${selectedVisibleCount}) PDF` : `Print Ticked (${selectedVisibleCount})`)
+                : (language === 'TH' ? 'พิมพ์รายงานรวม PDF' : 'Print Batch Report')}
           </button>
         </div>
       </div>
@@ -1553,11 +1646,59 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
               </span>
             </h3>
 
+            {/* Pick lines to print */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 bg-white border border-blue-100 rounded-lg px-3 py-2.5">
+              <p className="text-[11px] text-slate-600 font-semibold">
+                {hasLineSelection
+                  ? (language === 'TH'
+                      ? <>เลือกไว้ <span className="font-black text-blue-700">{selectedVisibleCount}</span> จาก {allLineKeys.length} รายการ · ตอนกดพิมพ์รายงานรวมจะออกเฉพาะรายการที่ติ๊ก</>
+                      : <><span className="font-black text-blue-700">{selectedVisibleCount}</span> of {allLineKeys.length} lines ticked · the batch print shows ticked lines only</>)
+                  : (language === 'TH'
+                      ? 'ติ๊กช่องหน้ารายการเพื่อพิมพ์เฉพาะบางรายการ (ไม่ติ๊กเลย = พิมพ์ทั้งหมด)'
+                      : 'Tick lines to print only those (none ticked = print all)')}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  id="report-select-chemo-btn"
+                  type="button"
+                  onClick={selectChemoLines}
+                  title={language === 'TH' ? 'ติ๊กยา Oncology โดยตัดยา premedication/ยาเสริม และยาเม็ด/แคปซูลออก' : 'Tick Oncology drugs, leaving out premedication/supportive drugs and tablets/capsules'}
+                  className="px-2.5 py-1.5 rounded-md text-[10.5px] font-black bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                >
+                  {language === 'TH' ? '💉 ติ๊กเฉพาะยาเคมีบำบัด' : '💉 Tick chemo only'}
+                </button>
+                <button
+                  type="button"
+                  onClick={selectAllLines}
+                  className="px-2.5 py-1.5 rounded-md text-[10.5px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+                >
+                  {language === 'TH' ? 'ติ๊กทั้งหมด' : 'Tick all'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearLineSelection}
+                  disabled={!hasLineSelection}
+                  className="px-2.5 py-1.5 rounded-md text-[10.5px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {language === 'TH' ? 'ล้างที่ติ๊ก' : 'Clear'}
+                </button>
+              </div>
+            </div>
+
             <div className="overflow-x-auto border border-slate-200 bg-white rounded-lg">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 text-slate-550 font-semibold uppercase tracking-wider text-[9px] border-b border-slate-200">
-                    <th className="p-3 text-center w-10">☐</th>
+                    <th className="p-3 text-center w-10">
+                      <input
+                        type="checkbox"
+                        aria-label={language === 'TH' ? 'ติ๊กทั้งหมด' : 'Tick all'}
+                        checked={allLineKeys.length > 0 && selectedVisibleCount === allLineKeys.length}
+                        ref={(el) => { if (el) el.indeterminate = hasLineSelection && selectedVisibleCount < allLineKeys.length; }}
+                        onChange={(e) => (e.target.checked ? selectAllLines() : clearLineSelection())}
+                        className="w-4 h-4 cursor-pointer accent-blue-600"
+                      />
+                    </th>
                     <th className="p-3 text-center w-12">#</th>
                     <th className="p-3">{language === 'TH' ? 'คนไข้ / รหัส HN' : 'Patient / HN'}</th>
                     <th className="p-3 text-center whitespace-nowrap">{language === 'TH' ? 'วันที่ต้องใช้' : 'Date of Use'}</th>
@@ -1569,7 +1710,8 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                 </thead>
                 <tbody className="divide-y divide-slate-101 text-slate-700">
                   {activeBookings.flatMap((b) => 
-                    b.medications.map((m) => ({
+                    b.medications.map((m, mIdx) => ({
+                      key: lineKey(b.id, mIdx),
                       hn: b.hn,
                       patientName: b.patientName,
                       dateOfUse: b.dateOfUse,
@@ -1582,8 +1724,24 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                       rolloverStatus: b.rolloverStatus
                     }))
                   ).map((row, idx) => (
-                    <tr key={idx} className="font-medium hover:bg-slate-50/50 bg-white">
-                      <td className="p-3 text-center text-slate-400 font-sans text-sm">☐</td>
+                    <tr
+                      key={row.key}
+                      onClick={() => toggleLine(row.key)}
+                      className={`font-medium cursor-pointer ${
+                        selectedLineKeys.has(row.key)
+                          ? 'bg-blue-50/70 hover:bg-blue-50'
+                          : hasLineSelection ? 'bg-white text-slate-400 hover:bg-slate-50/50' : 'bg-white hover:bg-slate-50/50'
+                      }`}
+                    >
+                      <td className="p-3 text-center" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`${row.patientName} ${row.drugName}`}
+                          checked={selectedLineKeys.has(row.key)}
+                          onChange={() => toggleLine(row.key)}
+                          className="w-4 h-4 cursor-pointer accent-blue-600"
+                        />
+                      </td>
                       <td className="p-3 text-center text-slate-400 font-sarabun font-semibold text-[11px]">{idx + 1}</td>
                       <td className="p-3">
                         <div className="flex flex-col gap-1">
