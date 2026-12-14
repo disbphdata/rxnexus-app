@@ -964,6 +964,15 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         }
       }
 
+      if (borrowReturnMeta) {
+        const borrower = bookings.find((x) => x.id === borrowReturnMeta.originalBookingId);
+        payload.returnFor = {
+          borrowerBookingId: borrowReturnMeta.originalBookingId,
+          ...(borrower?.hn ? { borrowerHn: borrower.hn } : {}),
+          drugIds: selectedMeds.map((m) => m.drugId)
+        };
+      }
+
       const result = await createBooking(payload);
       if (result.success) {
         setSuccessMsg(language === 'TH' ? 'บันทึกการจองยาสำเร็จ!' : 'Medical reservation ledger created!');

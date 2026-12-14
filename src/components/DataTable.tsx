@@ -26,6 +26,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import PrescriptionImg from './PrescriptionImg';
+import { getLineBorrowTags, BORROW_TAG_CLASS } from '../lib/borrowTags';
 
 interface DataTableProps {
   onEditClick?: (id: string) => void;
@@ -780,9 +781,16 @@ export default function DataTable({
                       <td className="p-4 max-w-xs">
                         <div className="space-y-1">
                           {b.medications.map((item, idx) => (
-                            <div key={idx} className="flex justify-between text-[11px] text-slate-600 bg-slate-50 px-2 py-0.5 rounded border border-slate-100">
-                              <span className="font-medium truncate max-w-[150px]">{item.drugName}</span>
-                              <span className="font-semibold text-slate-800">x{item.quantity}</span>
+                            <div key={idx}>
+                              <div className="flex justify-between text-[11px] text-slate-600 bg-slate-50 px-2 py-0.5 rounded border border-slate-100">
+                                <span className="font-medium truncate max-w-[150px]">{item.drugName}</span>
+                                <span className="font-semibold text-slate-800">x{item.quantity}</span>
+                              </div>
+                              {getLineBorrowTags(b, item.drugId, bookings, language).map((t, ti) => (
+                                <span key={ti} className={`block mt-0.5 w-fit px-1.5 py-0.5 border rounded text-[9.5px] font-bold ${BORROW_TAG_CLASS[t.kind]}`}>
+                                  {t.text}
+                                </span>
+                              ))}
                             </div>
                           ))}
                           <div className="text-right text-[10px] font-bold text-blue-600">
@@ -1979,7 +1987,14 @@ export default function DataTable({
                       <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
                         {activeVerifyingBooking.medications.map((m, idx) => (
                           <tr key={idx} className="hover:bg-slate-50/60">
-                            <td className="px-3 py-2.5 font-bold text-slate-800 break-words leading-snug">{m.drugName}</td>
+                            <td className="px-3 py-2.5 font-bold text-slate-800 break-words leading-snug">
+                              {m.drugName}
+                              {getLineBorrowTags(activeVerifyingBooking, m.drugId, bookings, language).map((t, ti) => (
+                                <span key={ti} className={`block mt-1 w-fit px-1.5 py-0.5 border rounded text-[10px] font-bold ${BORROW_TAG_CLASS[t.kind]}`}>
+                                  {t.text}
+                                </span>
+                              ))}
+                            </td>
                             <td className="px-3 py-2.5 text-center font-bold text-blue-600 whitespace-nowrap">{m.quantity}</td>
                             <td className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">฿{m.totalPrice.toLocaleString()}</td>
                           </tr>
@@ -2562,6 +2577,11 @@ export default function DataTable({
                       <div>
                         <span className="font-bold text-slate-800 block">{m.drugName}</span>
                         <span className="text-[9.5px] font-mono text-slate-400">Stock Code: {m.stockCode}</span>
+                        {getLineBorrowTags(confirmingClerkBooking, m.drugId, bookings, language).map((t, ti) => (
+                          <span key={ti} className={`block mt-1 w-fit px-1.5 py-0.5 border rounded text-[10px] font-bold ${BORROW_TAG_CLASS[t.kind]}`}>
+                            {t.text}
+                          </span>
+                        ))}
                       </div>
                       <span className="font-extrabold text-blue-700 bg-blue-50 px-2 py-0.5 rounded">x{m.quantity}</span>
                     </div>

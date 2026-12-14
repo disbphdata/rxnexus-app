@@ -1338,6 +1338,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         },
         ...(b.cancelStatus ? { cancelStatus: b.cancelStatus } : {}),
         borrowInfo: b.borrowInfo || [],
+        ...(b.returnFor ? { returnFor: b.returnFor } : {}),
         createdAt: new Date().toISOString()
       };
 
@@ -1358,6 +1359,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       const normalizedTargetHn = (newBooking.hn || '').replace(/\D/g, '');
       const bookedDrugIds = new Set((newBooking.medications || []).map(m => m.drugId));
       let autoReturnedCount = 0;
+      let autoReturnFor: Booking['returnFor'] | undefined;
       if (normalizedTargetHn && bookedDrugIds.size > 0) {
         for (const srcBooking of bookings) {
           if (!srcBooking.borrowInfo || srcBooking.borrowInfo.length === 0) continue;
@@ -1367,6 +1369,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
             if (!bi.returned && normalizedDonorHn === normalizedTargetHn && bookedDrugIds.has(bi.borrowedDrugId)) {
               modified = true;
               autoReturnedCount++;
+              if (!autoReturnFor) {
+                autoReturnFor = { borrowerBookingId: srcBooking.id, borrowerHn: srcBooking.hn, drugIds: [] };
+              }
+              if (autoReturnFor.borrowerBookingId === srcBooking.id && !autoReturnFor.drugIds!.includes(bi.borrowedDrugId)) {
+                autoReturnFor.drugIds!.push(bi.borrowedDrugId);
+              }
               return {
                 ...bi,
                 returned: true,
@@ -1380,6 +1388,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           if (modified) {
             await updateDoc(doc('bookings', srcBooking.id), { borrowInfo: updatedBorrowInfo });
           }
+        }
+      }
+      if (autoReturnFor && !newBooking.returnFor) {
+        // Mark the new booking as a return booking so the stock room knows it replaces borrowed medicine
+        newBooking.returnFor = autoReturnFor;
+        try {
+          await updateDoc(doc('bookings', bookingId), { returnFor: autoReturnFor });
+        } catch (e) {
+          console.warn('[Borrow] Could not tag return booking', e);
         }
       }
       if (autoReturnedCount > 0) {
