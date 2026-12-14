@@ -13,7 +13,7 @@ import PriceEstimation from './components/PriceEstimation';
 import RoleInstructionTab from './components/RoleInstructionTab';
 import LoadingSpinner from './components/LoadingSpinner';
 import BHPLogo from './components/BHPLogo';
-import { Booking, UserRole, normalizePatientNamePrefix, normalizePatientNameForMatch } from './types';
+import { toLocalIsoDate, Booking, UserRole, normalizePatientNamePrefix, normalizePatientNameForMatch } from './types';
 import {
   Activity,
   Calendar,
@@ -76,7 +76,7 @@ function DashboardLayout() {
   const t = i18n[language];
 
   // Calculate unprepared upcoming bookings for Stock Clerk / Admin notification triggers
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = toLocalIsoDate();
 
   const getDefaultTabForRole = (role?: UserRole) => {
     return role === 'Nurse' ? 'booking' : 'dashboard';

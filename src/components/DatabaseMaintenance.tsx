@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { toLocalIsoDate } from '../types';
 import { useApp, useAdminFeed } from '../context/AppContext';
 import { Database, Download, AlertTriangle, Trash2, Calendar, ImageOff, CloudUpload, HardDrive, CheckCircle2, History } from 'lucide-react';
 import { doc, setDoc, updateDoc, softDeleteBooking, fetchRows, rowToRecord } from '../lib/db';
@@ -47,7 +48,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
           return rec;
         });
       }
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = toLocalIsoDate();
       const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), ...out })], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -312,7 +313,7 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `med_bookings_export_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `med_bookings_export_${toLocalIsoDate()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

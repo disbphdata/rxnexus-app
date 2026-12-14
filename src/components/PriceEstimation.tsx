@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { Drug } from '../types';
+import { toLocalIsoDate, Drug } from '../types';
 import { Plus, Trash, Printer, Search, RefreshCw, ChevronDown, X } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
 
@@ -24,7 +24,7 @@ export default function PriceEstimation() {
   const [patientName, setPatientName] = useState('');
   const [hn, setHn] = useState('');
   const [regimen, setRegimen] = useState('');
-  const [estimationDate] = useState(new Date().toISOString().split('T')[0]);
+  const [estimationDate] = useState(toLocalIsoDate());
 
   // Selected Medications State
   const [selectedMeds, setSelectedMeds] = useState<EstimatedMedication[]>([]);

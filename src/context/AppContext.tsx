@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useMemo, useCallback } from 'react';
-import { User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
-import { OperationType, handleDbError, doc, setDoc, updateDoc, deleteDoc, softDeleteBooking, fetchRows, rowToRecord, maxUpdatedMs, onLocalWrite, type Row, type QueryBuilder } from '../lib/db';
+import { toLocalIsoDate, User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
+import { OperationType, handleDbError, doc, setDoc, insertNewDoc, maxIdSeqOnServer, updateDoc, deleteDoc, softDeleteBooking, fetchRows, rowToRecord, maxUpdatedMs, onLocalWrite, type Row, type QueryBuilder } from '../lib/db';
 import { loadLocalBookings, saveLocalBookings } from '../lib/bookingStore';
 import { supabase, SUPABASE_URL, usernameToEmail, authPassword, ensureAuthAccount, createSideClient } from '../lib/supabase';
 import { preparePrescriptionImageForSave, deletePrescriptionFromStorage, isStorageUrl } from '../utils/prescriptionStorage';
@@ -1272,21 +1272,23 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const createBooking = async (b: Partial<Booking>) => {
     setLoading(true);
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = toLocalIsoDate();
       const todayStr = today.replace(/-/g, '');
       
-      // Find the maximum existing sequence suffix for today's bookings
-      const todayBookings = bookings.filter(x => x.bookingDate === today);
+      // Highest sequence already used today. Ask the server too, so a booking another
+      // device saved a moment ago (or a deleted one) is never reused.
+      const todayPrefix = `RXN-${todayStr}-`;
       let maxSeq = 0;
-      todayBookings.forEach(x => {
-        const parts = x.id.split('-');
-        if (parts.length >= 3) {
-          const seq = parseInt(parts[2], 10);
-          if (!isNaN(seq) && seq > maxSeq) {
-            maxSeq = seq;
-          }
-        }
+      bookings.forEach(x => {
+        if (!x.id.startsWith(todayPrefix)) return;
+        const seq = parseInt(x.id.slice(todayPrefix.length), 10);
+        if (!isNaN(seq) && seq > maxSeq) maxSeq = seq;
       });
+      try {
+        maxSeq = Math.max(maxSeq, await maxIdSeqOnServer('bookings', todayPrefix));
+      } catch (e) {
+        console.warn('[createBooking] Could not read used booking numbers; relying on insert check', e);
+      }
 
       let nextSeq = maxSeq + 1;
       let bookingId = `RXN-${todayStr}-${String(nextSeq).padStart(3, '0')}`;
@@ -1339,7 +1341,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         createdAt: new Date().toISOString()
       };
 
-      await setDoc(doc('bookings', bookingId), newBooking);
+      // Create only if the number is still free; if another device took it, use the next one.
+      // (A plain save would overwrite the other device's booking.)
+      let created = false;
+      for (let attempt = 0; attempt < 50 && !created; attempt++) {
+        created = await insertNewDoc(doc('bookings', bookingId), newBooking);
+        if (!created) {
+          nextSeq++;
+          bookingId = `RXN-${todayStr}-${String(nextSeq).padStart(3, '0')}`;
+          newBooking.id = bookingId;
+        }
+      }
+      if (!created) throw new Error('Could not find a free booking number. Please try again.');
 
       // Auto-resolve any unreturned borrow records across existing bookings matching this HN + booked drugs
       const normalizedTargetHn = (newBooking.hn || '').replace(/\D/g, '');
@@ -1413,7 +1426,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     setLoading(true);
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = toLocalIsoDate();
       const todayStr = today.replace(/-/g, '');
       const todayPrefix = `RXN-${todayStr}-`;
 

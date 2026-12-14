@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { Booking, Drug, formatDateToDMY } from '../types';
+import { toLocalIsoDate, Booking, Drug, formatDateToDMY } from '../types';
 import { Printer, Calendar, FileText, Filter, CheckCircle, Eye, ArrowLeft, BookOpen, Check, X, Receipt } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
 
@@ -65,11 +65,11 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
 
   // Parameters for advanced routing/filtration
   const [filterType, setFilterType] = useState<'useDate' | 'bookingDate'>('useDate');
-  const [startDate, setStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState<string>(toLocalIsoDate());
   const [endDate, setEndDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 3); // 3 days in advance reservation default
-    return d.toISOString().split('T')[0];
+    return toLocalIsoDate(d);
   });
   const [drugClass, setDrugClass] = useState<'All' | 'General' | 'Oncology'>('All');
   const [pharmacyLocation, setPharmacyLocation] = useState<string>(selectedPharmacyLocation || 'All');
@@ -148,6 +148,8 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
 
   // Load bookings that fit criteria
   const activeBookings = bookings.filter((b) => {
+    // Approved cancellations are no longer real demand: keep them out of the report
+    if (b.cancelStatus?.approved) return false;
     const matchesCategory = drugClass === 'All' ? true : b.mode === drugClass;
     const matchesLocation = pharmacyLocation === 'All' ? true : b.pharmacyLocation === pharmacyLocation;
     const dateToCheck = filterType === 'useDate' ? b.dateOfUse : b.bookingDate;
