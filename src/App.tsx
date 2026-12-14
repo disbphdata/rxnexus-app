@@ -176,6 +176,9 @@ function DashboardLayout() {
 
   // Safe reset when tab switches
   useEffect(() => {
+    // Each tab opens at the top. Without this the window kept the scroll
+    // position of the previous tab (e.g. bottom of the long booking form).
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     if (activeTab !== 'booking') {
       setEditingBookingId(undefined);
     }
