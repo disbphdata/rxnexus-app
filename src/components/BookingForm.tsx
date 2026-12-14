@@ -174,6 +174,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
     bookings,
     language,
     createBooking,
+    findDuplicateBooking,
     updateBooking,
     markBorrowedMedReturned,
     fetchDrugs,
@@ -818,9 +819,30 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   const grandTotal = selectedMeds.reduce((sum, item) => sum + item.totalPrice, 0);
 
   // Perform safe system reservation submit
+  // Block a second save while the first is still running (double click / slow network)
+  const submittingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  // Set when the user confirms they really want another booking like an existing one
+  const allowDuplicateRef = useRef(false);
+  const [pendingDuplicate, setPendingDuplicate] = useState<{ id: string; dateOfUse: string; drugs: string } | null>(null);
+
   const handleCommitSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      await doCommitSubmit();
+    } finally {
+      allowDuplicateRef.current = false;
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
+  const doCommitSubmit = async () => {
     setValidationError('');
+    setPendingDuplicate(null);
     setSuccessMsg('');
 
     // Minimal required validation (REQ-03 Nurse & REQ-04 Pharmacist)
@@ -906,6 +928,24 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         };
       }
 
+      // Changing patient, date or medicine can turn this into a copy of another booking
+      const changedKey =
+        existingRecord &&
+        ((existingRecord.hn || '').replace(/\D/g, '') !== (payload.hn || '').replace(/\D/g, '') ||
+          existingRecord.dateOfUse !== payload.dateOfUse ||
+          selectedMeds.some((m) => !(existingRecord.medications || []).some((om) => om.drugId === m.drugId)));
+      if (changedKey && !allowDuplicateRef.current) {
+        const dup = await findDuplicateBooking(payload.hn, payload.dateOfUse, selectedMeds.map((m) => m.drugId), editId);
+        if (dup) {
+          setPendingDuplicate({
+            id: dup.id,
+            dateOfUse: dup.dateOfUse,
+            drugs: (dup.medications || []).map((m) => `${m.drugName} x${m.quantity}`).join(', ')
+          });
+          return;
+        }
+      }
+
       const result = await updateBooking(editId, payload);
       if (result.success) {
         setSuccessMsg(language === 'TH' ? 'แก้ไขและส่งข้อมูล Re-verify สำเร็จ!' : 'Record updated and sent for Re-verify!');
@@ -973,7 +1013,16 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         };
       }
 
-      const result = await createBooking(payload);
+      const result = await createBooking({ ...payload, allowDuplicate: allowDuplicateRef.current });
+      if (!result.success && result.duplicateOf) {
+        const dup = result.duplicateOf;
+        setPendingDuplicate({
+          id: dup.id,
+          dateOfUse: dup.dateOfUse,
+          drugs: (dup.medications || []).map((m) => `${m.drugName} x${m.quantity}`).join(', ')
+        });
+        return;
+      }
       if (result.success) {
         setSuccessMsg(language === 'TH' ? 'บันทึกการจองยาสำเร็จ!' : 'Medical reservation ledger created!');
         if (borrowReturnMeta) {
@@ -2165,6 +2214,39 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         </div>
       )}
 
+      {pendingDuplicate && (
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-xl p-4 text-sm text-amber-900 shadow-sm space-y-2">
+          <p className="font-extrabold flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+            {language === 'TH'
+              ? `คนไข้รายนี้มีใบจอง ${pendingDuplicate.id} วันใช้ยา ${formatDateToDMY(pendingDuplicate.dateOfUse)} ที่มียาตัวเดียวกันอยู่แล้ว`
+              : `This patient already has booking ${pendingDuplicate.id} on ${formatDateToDMY(pendingDuplicate.dateOfUse)} with the same medicine`}
+          </p>
+          <p className="text-xs font-semibold">{pendingDuplicate.drugs}</p>
+          <p className="text-xs">
+            {language === 'TH'
+              ? 'ถ้าเป็นการจองซ้ำโดยไม่ตั้งใจ ให้ยกเลิก หรือไปแก้ไขใบเดิมแทน ถ้าตั้งใจจองเพิ่มจริง กดปุ่มด้านล่าง'
+              : 'If this is an accidental repeat, cancel or edit the existing booking instead. If you really need another booking, confirm below.'}
+          </p>
+          <div className="flex gap-2 justify-end">
+            <button
+              type="button"
+              onClick={() => setPendingDuplicate(null)}
+              className="px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold cursor-pointer"
+            >
+              {language === 'TH' ? 'ไม่บันทึก' : 'Do not save'}
+            </button>
+            <button
+              type="submit"
+              onClick={() => { allowDuplicateRef.current = true; }}
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold cursor-pointer"
+            >
+              {language === 'TH' ? 'ยืนยันจองเพิ่มอีกใบ' : 'Save another booking anyway'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Form Action Controls */}
       <div className="fixed bottom-[calc(64px+env(safe-area-inset-bottom))] left-0 w-full bg-white border-t border-slate-200 p-3 flex gap-3 md:gap-4 md:static md:w-auto md:bg-transparent md:border-none md:p-0 md:justify-end z-40">
         <div className="flex gap-3 w-full md:w-auto justify-end">
@@ -2180,9 +2262,10 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
           <button
             id="submit-booking-form-btn"
             type="submit"
-            className="flex-[2] md:flex-none px-4 py-2.5 md:px-6 md:py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs md:text-sm font-black uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
+            disabled={submitting}
+            className="flex-[2] md:flex-none px-4 py-2.5 md:px-6 md:py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 disabled:cursor-wait text-white rounded-xl text-xs md:text-sm font-black uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            {t.submitForm}
+            {submitting ? (language === 'TH' ? 'กำลังบันทึก...' : 'Saving...') : t.submitForm}
           </button>
         </div>
       </div>
