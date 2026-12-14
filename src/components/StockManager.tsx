@@ -41,9 +41,6 @@ export default function StockManager() {
   // List Searching & Classification Filters
   const [listSearchQuery, setListSearchQuery] = useState('');
   const [listTypeFilter, setListTypeFilter] = useState<'All' | 'General' | 'Oncology'>('All');
-  const [onlyZeroPrice, setOnlyZeroPrice] = useState(false);
-  const isZeroPrice = (d: Drug) => !Object.values(d.prices || {}).some((v) => Number(v) > 0);
-  const zeroPriceCount = drugs.filter(isZeroPrice).length;
   // Same stock code on more than one drug: worth checking (could be a copy with a typo)
   const stockCodeCounts = drugs.reduce<Record<string, number>>((acc, d) => {
     const k = (d.stockCode || '').trim();
@@ -666,17 +663,6 @@ export default function StockManager() {
             </button>
           </div>
 
-          {zeroPriceCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setOnlyZeroPrice((v) => !v)}
-              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
-                onlyZeroPrice ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-              }`}
-            >
-              {language === 'TH' ? `⚠️ ยังไม่มีราคา (${zeroPriceCount})` : `⚠️ No price yet (${zeroPriceCount})`}
-            </button>
-          )}
 
           {/* Right: Search Box */}
           <div className="relative w-full sm:w-80">
@@ -723,8 +709,7 @@ export default function StockManager() {
                   drug.stockCode.toLowerCase().includes(q) ||
                   drug.id.toLowerCase().includes(q);
                 const matchesType = listTypeFilter === 'All' ? true : drug.type === listTypeFilter;
-                const matchesPrice = !onlyZeroPrice || isZeroPrice(drug);
-                return matchesSearch && matchesType && matchesPrice;
+                return matchesSearch && matchesType;
               });
 
               if (filteredList.length === 0) {
@@ -743,11 +728,6 @@ export default function StockManager() {
                   <div className="flex items-center gap-2">
                     <div>
                       <span className="font-bold text-neutral-800 text-xs sm:text-sm block">{drug.name}</span>
-                      {isZeroPrice(drug) && (
-                        <span className="inline-block mt-0.5 px-1.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-300 rounded text-[9.5px] font-bold">
-                          {language === 'TH' ? 'ยังไม่มีราคา' : 'No price yet'}
-                        </span>
-                      )}
                       <span className="text-[10px] text-neutral-400 select-all">{drug.id}</span>
                     </div>
                     {drug.deleteRequested && (
