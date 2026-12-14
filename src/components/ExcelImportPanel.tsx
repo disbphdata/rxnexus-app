@@ -1572,7 +1572,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         );
 
         // Department inference rules:
-        // 1. Child prefix (ด.ญ., ด.ช., เด็กหญิง, เด็กชาย) -> "Pediatric"
+        // 1. Child prefix (ด.ญ., ด.ช., เด็กหญิง, เด็กชาย) -> "Pediatrics"
         // 2. Excel filename "Phar6E All Date" -> "IPD"
         // 3. Otherwise Department column or "OPD"
         const isPediatricPatient =
@@ -1581,7 +1581,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           findColumnValue(rawRow, ['department', 'dept', 'ward', 'แผนกที่สั่งใช้ยา', 'แผนก', 'วอร์ด']) || ''
         ).trim();
         const department = isPediatricPatient
-          ? 'Pediatric'
+          ? 'Pediatrics'
           : isPhar6EAllDate
           ? 'IPD'
           : deptColVal || 'OPD';
