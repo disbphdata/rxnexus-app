@@ -13,6 +13,7 @@ import {
 } from '../utils/prescriptionStorage';
 import { compressImage } from '../utils/imageCompressor';
 import ExcelImportPanel from './ExcelImportPanel';
+import PastOpenBookingsPanel from './PastOpenBookingsPanel';
 
 interface DatabaseMaintenanceProps {
   onEditInBookingForm?: () => void;
@@ -505,6 +506,8 @@ export default function DatabaseMaintenance({ onEditInBookingForm }: DatabaseMai
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       {currentUser?.role === 'Admin' && <ExcelImportPanel onEditInBookingForm={onEditInBookingForm} />}
+
+      <PastOpenBookingsPanel />
 
       <div className="bg-white p-6 md:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

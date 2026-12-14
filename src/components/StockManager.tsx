@@ -41,6 +41,15 @@ export default function StockManager() {
   // List Searching & Classification Filters
   const [listSearchQuery, setListSearchQuery] = useState('');
   const [listTypeFilter, setListTypeFilter] = useState<'All' | 'General' | 'Oncology'>('All');
+  const [onlyZeroPrice, setOnlyZeroPrice] = useState(false);
+  const isZeroPrice = (d: Drug) => !Object.values(d.prices || {}).some((v) => Number(v) > 0);
+  const zeroPriceCount = drugs.filter(isZeroPrice).length;
+  // Same stock code on more than one drug: worth checking (could be a copy with a typo)
+  const stockCodeCounts = drugs.reduce<Record<string, number>>((acc, d) => {
+    const k = (d.stockCode || '').trim();
+    if (k && k !== 'GEN000') acc[k] = (acc[k] || 0) + 1;
+    return acc;
+  }, {});
 
   // Stock Order Re-verification States
   const [activeStockTab, setActiveStockTab] = useState<'catalog' | 'reverify'>('catalog');
@@ -657,6 +666,18 @@ export default function StockManager() {
             </button>
           </div>
 
+          {zeroPriceCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setOnlyZeroPrice((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                onlyZeroPrice ? 'bg-amber-500 text-white border-amber-500' : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+              }`}
+            >
+              {language === 'TH' ? `⚠️ ยังไม่มีราคา (${zeroPriceCount})` : `⚠️ No price yet (${zeroPriceCount})`}
+            </button>
+          )}
+
           {/* Right: Search Box */}
           <div className="relative w-full sm:w-80">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -702,7 +723,8 @@ export default function StockManager() {
                   drug.stockCode.toLowerCase().includes(q) ||
                   drug.id.toLowerCase().includes(q);
                 const matchesType = listTypeFilter === 'All' ? true : drug.type === listTypeFilter;
-                return matchesSearch && matchesType;
+                const matchesPrice = !onlyZeroPrice || isZeroPrice(drug);
+                return matchesSearch && matchesType && matchesPrice;
               });
 
               if (filteredList.length === 0) {
@@ -721,6 +743,11 @@ export default function StockManager() {
                   <div className="flex items-center gap-2">
                     <div>
                       <span className="font-bold text-neutral-800 text-xs sm:text-sm block">{drug.name}</span>
+                      {isZeroPrice(drug) && (
+                        <span className="inline-block mt-0.5 px-1.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-300 rounded text-[9.5px] font-bold">
+                          {language === 'TH' ? 'ยังไม่มีราคา' : 'No price yet'}
+                        </span>
+                      )}
                       <span className="text-[10px] text-neutral-400 select-all">{drug.id}</span>
                     </div>
                     {drug.deleteRequested && (
@@ -744,7 +771,17 @@ export default function StockManager() {
                     {drug.type === 'Oncology' ? t.modeOncology : t.modeGeneral}
                   </span>
                 </td>
-                <td className="p-4 font-mono font-bold text-slate-600 select-all">{drug.stockCode}</td>
+                <td className="p-4 font-mono font-bold text-slate-600 select-all">
+                  {drug.stockCode}
+                  {stockCodeCounts[(drug.stockCode || '').trim()] > 1 && (
+                    <span
+                      title={language === 'TH' ? 'มียาตัวอื่นใช้รหัส stock นี้ด้วย' : 'Another drug uses this stock code too'}
+                      className="block mt-0.5 font-sans text-[9.5px] font-bold text-rose-700"
+                    >
+                      {language === 'TH' ? '⚠️ รหัสซ้ำกับยาอื่น' : '⚠️ Shared code'}
+                    </span>
+                  )}
+                </td>
                 <td className="p-4 text-center font-mono text-neutral-500 font-medium">฿{(drug.prices.employee || 0).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>
                 <td className="p-4 text-center font-mono text-neutral-500 font-medium">฿{(drug.prices.opd || 0).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>
                 <td className="p-4 text-center font-mono text-neutral-500 font-medium">฿{(drug.prices.ipd || 0).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>

@@ -1593,7 +1593,14 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
               <tbody className="divide-y divide-slate-100">
                 {selectedMeds.map((med, idx) => (
                   <tr key={`${med.drugId}-${idx}`} className="hover:bg-slate-50/55 transition-colors text-slate-700">
-                    <td className="p-3 font-semibold text-slate-800">{med.drugName}</td>
+                    <td className="p-3 font-semibold text-slate-800">
+                      {med.drugName}
+                      {!(Number(med.unitPrice) > 0) && (
+                        <span className="block mt-0.5 text-[10px] font-bold text-amber-700">
+                          {language === 'TH' ? '⚠️ ยานี้ยังไม่มีราคาในคลังข้อมูลยา ยอดเงินจะเป็น 0' : '⚠️ No price in the catalog for this patient type; total will be 0'}
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 font-semibold text-center">{med.quantity}</td>
                     <td className="p-3 text-right text-slate-500 font-semibold">฿{med.unitPrice.toLocaleString()}</td>
                     <td className="p-3 text-right font-bold text-slate-800">฿{med.totalPrice.toLocaleString()}</td>

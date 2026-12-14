@@ -262,7 +262,8 @@ export function normalizePatientNamePrefix(name: string): string {
 }
 
 export function normalizePatientNameForMatch(name: string): string {
+  // Ignore spaces and dots, so "Mrs Lianne Elisabeth" finds "MRS.LIANNEELISABETH"
   return normalizePatientNamePrefix(name)
     .toLowerCase()
-    .replace(/\s+/g, '');
+    .replace(/[\s.]+/g, '');
 }
