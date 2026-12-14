@@ -129,6 +129,12 @@ export interface BorrowedMedicationInfo {
   returnedBy?: string;
 }
 
+export interface BookingReturnFor {
+  borrowerBookingId: string; // booking of the patient who borrowed the medicine
+  borrowerHn?: string;
+  drugIds?: string[];
+}
+
 export interface Booking {
   id: string; // e.g., "RXN-20260520-001"
   bookingDate: string; // YYYY-MM-DD
@@ -163,6 +169,8 @@ export interface Booking {
   cancelStatus?: BookingCancelStatus;
   stockVerification?: StockVerification;
   borrowInfo?: BorrowedMedicationInfo[];
+  // Set when this booking replaces medicine that another patient borrowed from this HN
+  returnFor?: BookingReturnFor;
   importSource?: 'excel' | 'manual';
 }
 

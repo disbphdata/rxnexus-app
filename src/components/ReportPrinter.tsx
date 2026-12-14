@@ -4,6 +4,7 @@ import { i18n } from '../lib/i18n';
 import { toLocalIsoDate, Booking, Drug, formatDateToDMY } from '../types';
 import { Printer, Calendar, FileText, Filter, CheckCircle, Eye, ArrowLeft, BookOpen, Check, X, Receipt } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
+import { getLineBorrowTags, BORROW_TAG_CLASS } from '../lib/borrowTags';
 
 // Oral forms: Pharmacy IV does not request these with the chemo list.
 const ORAL_FORM_PATTERN = /\b(tab|tabs|tablet|tablets|cap|caps|capsule|capsules)\b|film-coated/i;
@@ -1160,7 +1161,8 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                                     quantity: m.quantity,
                                     regimen: b.regimen,
                                     holdStatus: b.holdStatus,
-                                    rolloverStatus: b.rolloverStatus
+                                    rolloverStatus: b.rolloverStatus,
+                                    borrowTags: getLineBorrowTags(b, m.drugId, bookings, language)
                                   }))
                                 ).map((row, rIdx) => (
                                   <tr key={rIdx} className="bg-white hover:bg-slate-50/10 font-medium">
@@ -1202,6 +1204,11 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                                           ({row.regimen})
                                         </span>
                                       )}
+                                      {row.borrowTags.map((t, ti) => (
+                                        <span key={ti} className={`block mt-0.5 w-fit px-1 py-0.5 border rounded text-[10px] font-bold ${BORROW_TAG_CLASS[t.kind]}`}>
+                                          {t.text}
+                                        </span>
+                                      ))}
                                     </td>
                                     <td className="py-1.5 px-1 text-center text-slate-600 font-bold font-sarabun text-xs break-all">{row.stockCode}</td>
                                     <td className="py-1.5 px-1.5 text-right font-black text-blue-900 text-[15px] font-sarabun whitespace-nowrap">{row.quantity}</td>
@@ -1723,7 +1730,8 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                       quantity: m.quantity,
                       regimen: b.regimen,
                       holdStatus: b.holdStatus,
-                      rolloverStatus: b.rolloverStatus
+                      rolloverStatus: b.rolloverStatus,
+                      borrowTags: getLineBorrowTags(b, m.drugId, bookings, language)
                     }))
                   ).map((row, idx) => (
                     <tr
@@ -1781,6 +1789,11 @@ export default function ReportPrinter({ singleBooking, onClose }: { singleBookin
                             ({row.regimen})
                           </span>
                         )}
+                        {row.borrowTags.map((t, ti) => (
+                          <span key={ti} className={`block mt-1 w-fit px-1.5 py-0.5 border rounded text-[10px] font-bold ${BORROW_TAG_CLASS[t.kind]}`}>
+                            {t.text}
+                          </span>
+                        ))}
                       </td>
                       <td className="p-3 text-center text-slate-500 font-bold font-sarabun whitespace-nowrap text-xs">{row.stockCode}</td>
                       <td className="p-3 text-center whitespace-nowrap">
