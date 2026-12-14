@@ -55,6 +55,7 @@ interface ParsedExcelRow {
   inFileDuplicateOfRow?: number;
   matchedExistingBooking?: Booking;
   duplicateReason?: string;
+  dateWarning?: string;
 }
 
 function formatHNAutoDash(rawVal: unknown): { formatted: string; digits: string } {
@@ -88,6 +89,29 @@ function formatDateToDDMMYYYY(dateStr: string): string {
     return `${day.padStart(2, '0')}/${month.padStart(2, '0')}/${year}`;
   }
   return dateStr;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+function isoToUtcMs(iso: string): number {
+  const [y, m, d] = iso.split('-').map((x) => parseInt(x, 10));
+  return Date.UTC(y, (m || 1) - 1, d || 1);
+}
+
+/**
+ * Flags a use date that looks like day and month were swapped (e.g. 03/12 read as 12 March):
+ * the date is far from the booking date, but swapping day and month puts it close.
+ */
+function detectDateSwapWarning(dateOfUse: string, bookingDate: string): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfUse) || !/^\d{4}-\d{2}-\d{2}$/.test(bookingDate)) return undefined;
+  const [y, m, d] = dateOfUse.split('-').map((x) => parseInt(x, 10));
+  const plausible = (iso: string) => {
+    const diffDays = (isoToUtcMs(iso) - isoToUtcMs(bookingDate)) / DAY_MS;
+    return diffDays >= -30 && diffDays <= 180;
+  };
+  if (plausible(dateOfUse) || d > 12 || d === m) return undefined;
+  const swapped = `${y}-${String(d).padStart(2, '0')}-${String(m).padStart(2, '0')}`;
+  if (!plausible(swapped)) return undefined;
+  return `วันใช้ยาอาจสลับวัน/เดือน: ไฟล์อ่านได้ ${formatDateToDDMMYYYY(dateOfUse)} แต่น่าจะเป็น ${formatDateToDDMMYYYY(swapped)} (วันจอง ${formatDateToDDMMYYYY(bookingDate)})`;
 }
 
 const THAI_MONTH_MAP: Record<string, number> = {
@@ -1749,11 +1773,19 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
           missingDrugs,
           inFileDuplicateOfRow,
           matchedExistingBooking,
-          duplicateReason
+          duplicateReason,
+          dateWarning: detectDateSwapWarning(dateOfUse, bookingDate)
         });
       });
 
       setParsedRows(nextRows);
+      const dateWarnCount = nextRows.filter((r) => r.dateWarning).length;
+      if (dateWarnCount > 0) {
+        spawnAlert(
+          `⚠️ พบวันใช้ยาที่อาจสลับวัน/เดือน ${dateWarnCount} แถว (แถวสีเหลืองในตาราง) กรุณาตรวจสอบก่อนนำเข้า`,
+          'warning'
+        );
+      }
       setSourceFileName(file.name);
 
       if (missingDrugSet.size > 0) {
@@ -2126,7 +2158,14 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
                         </span>
                       )}
                     </td>
-                    <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">{formatDateToDDMMYYYY(r.dateOfUse)}</td>
+                    <td className="p-2.5 font-mono text-[11px] whitespace-nowrap">
+                      {formatDateToDDMMYYYY(r.dateOfUse)}
+                      {r.dateWarning && (
+                        <span className="block mt-1 font-sans whitespace-normal max-w-[180px] text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">
+                          ⚠️ {r.dateWarning}
+                        </span>
+                      )}
+                    </td>
                     <td className="p-2.5 max-w-[240px]">
                       {r.matchedMedications.length > 0 && (
                         <div className="space-y-0.5">

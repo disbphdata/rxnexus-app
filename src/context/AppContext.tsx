@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useMemo, useCallback } from 'react';
 import { toLocalIsoDate, User, Drug, Booking, SystemLog, OwingMedication, DuplicateBookingCase, formatDateToDMY, normalizePatientNamePrefix } from '../types';
-import { OperationType, handleDbError, doc, setDoc, insertNewDoc, maxIdSeqOnServer, updateDoc, deleteDoc, softDeleteBooking, fetchRows, rowToRecord, maxUpdatedMs, onLocalWrite, type Row, type QueryBuilder } from '../lib/db';
+import { OperationType, handleDbError, doc, setDoc, insertNewDoc, maxIdSeqOnServer, getDocData, updateDoc, deleteDoc, softDeleteBooking, fetchRows, rowToRecord, maxUpdatedMs, onLocalWrite, type Row, type QueryBuilder } from '../lib/db';
 import { loadLocalBookings, saveLocalBookings } from '../lib/bookingStore';
 import { supabase, SUPABASE_URL, usernameToEmail, authPassword, ensureAuthAccount, createSideClient } from '../lib/supabase';
 import { preparePrescriptionImageForSave, deletePrescriptionFromStorage, isStorageUrl } from '../utils/prescriptionStorage';
@@ -1459,6 +1459,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         }
       });
 
+      try {
+        maxSeq = Math.max(maxSeq, await maxIdSeqOnServer('bookings', todayPrefix));
+      } catch (e) {
+        console.warn('[Import] Could not read latest booking number from server', e);
+      }
+
       let nextSeq = maxSeq + 1;
       let importedCount = 0;
       const nowIso = new Date().toISOString();
@@ -1508,7 +1514,18 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           createdAt: nowIso
         };
 
-        await setDoc(doc('bookings', bookingId), newBooking);
+        // Insert only: if another device just took this number, move on to the next one.
+        let created = await insertNewDoc(doc('bookings', bookingId), newBooking);
+        for (let attempt = 0; !created && attempt < 50; attempt++) {
+          do {
+            bookingId = `RXN-${todayStr}-${String(nextSeq).padStart(3, '0')}`;
+            nextSeq++;
+          } while (usedIds.has(bookingId));
+          usedIds.add(bookingId);
+          newBooking.id = bookingId;
+          created = await insertNewDoc(doc('bookings', bookingId), newBooking);
+        }
+        if (!created) throw new Error('Could not find a free booking number. Please try again.');
         importedCount++;
       }
 
@@ -1856,15 +1873,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
 
       if (phName) {
-        // Dot notation or partial update for nested object
-        if (booking?.staff) {
-          updateData.staff = {
-            ...booking.staff,
-            pharmacist: phName
-          };
-        } else {
-          updateData['staff.pharmacist'] = phName;
-        }
+        // The save merges top-level fields only, so send the whole staff object.
+        const currentStaff = booking?.staff || (await getDocData<Booking>(docRef))?.staff || {};
+        updateData.staff = { ...currentStaff, pharmacist: phName };
       }
 
       await updateDoc(docRef, updateData);
@@ -2099,7 +2110,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
           notes: notes || ''
         };
         // Re-verifying pushes it to dashboard as an active / freshly reverified queue
-        updateData['pharmacistVerification.resubmittedAt'] = new Date().toISOString();
+        const currentPv = booking?.pharmacistVerification || (await getDocData<Booking>(docRef))?.pharmacistVerification;
+        updateData.pharmacistVerification = {
+          ...(currentPv || { status: 'Pending', verifiedBy: '', verifiedAt: '' }),
+          resubmittedAt: new Date().toISOString()
+        };
       } else {
         updateData.stockVerification = {
           status: 'Rejected',
