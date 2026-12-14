@@ -41,6 +41,12 @@ export default function StockManager() {
   // List Searching & Classification Filters
   const [listSearchQuery, setListSearchQuery] = useState('');
   const [listTypeFilter, setListTypeFilter] = useState<'All' | 'General' | 'Oncology'>('All');
+  // Same stock code on more than one drug: worth checking (could be a copy with a typo)
+  const stockCodeCounts = drugs.reduce<Record<string, number>>((acc, d) => {
+    const k = (d.stockCode || '').trim();
+    if (k && k !== 'GEN000') acc[k] = (acc[k] || 0) + 1;
+    return acc;
+  }, {});
 
   // Stock Order Re-verification States
   const [activeStockTab, setActiveStockTab] = useState<'catalog' | 'reverify'>('catalog');
@@ -657,6 +663,7 @@ export default function StockManager() {
             </button>
           </div>
 
+
           {/* Right: Search Box */}
           <div className="relative w-full sm:w-80">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -744,7 +751,17 @@ export default function StockManager() {
                     {drug.type === 'Oncology' ? t.modeOncology : t.modeGeneral}
                   </span>
                 </td>
-                <td className="p-4 font-mono font-bold text-slate-600 select-all">{drug.stockCode}</td>
+                <td className="p-4 font-mono font-bold text-slate-600 select-all">
+                  {drug.stockCode}
+                  {stockCodeCounts[(drug.stockCode || '').trim()] > 1 && (
+                    <span
+                      title={language === 'TH' ? 'มียาตัวอื่นใช้รหัส stock นี้ด้วย' : 'Another drug uses this stock code too'}
+                      className="block mt-0.5 font-sans text-[9.5px] font-bold text-rose-700"
+                    >
+                      {language === 'TH' ? '⚠️ รหัสซ้ำกับยาอื่น' : '⚠️ Shared code'}
+                    </span>
+                  )}
+                </td>
                 <td className="p-4 text-center font-mono text-neutral-500 font-medium">฿{(drug.prices.employee || 0).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>
                 <td className="p-4 text-center font-mono text-neutral-500 font-medium">฿{(drug.prices.opd || 0).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>
                 <td className="p-4 text-center font-mono text-neutral-500 font-medium">฿{(drug.prices.ipd || 0).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>
