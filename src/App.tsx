@@ -934,7 +934,7 @@ function AuthGate() {
   };
 
   const AVAILABLE_ROLES_LOGIN: { id: UserRole; name: string; nameTh: string }[] = [
-    { id: 'Admin', name: 'Admin', nameTh: 'ผู้ดูแลระบบ (Admin)' },
+    // Admin is not offered here: an existing Admin grants it in User Management.
     { id: 'Pharmacist', name: 'Pharmacist', nameTh: 'เภสัชกร (Pharmacist)' },
     { id: 'Pharmacist Assistant', name: 'Assistant', nameTh: 'ผู้ช่วยเภสัชกร (Pharmacist Assistant)' },
     { id: 'Nurse', name: 'Nurse', nameTh: 'พยาบาล (Nurse)' },

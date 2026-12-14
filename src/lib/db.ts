@@ -114,6 +114,12 @@ export async function maxIdSeqOnServer(table: TableName, prefix: string): Promis
   }, 0);
 }
 
+/** Read one record from the server (null if missing or not allowed). */
+export async function getDocData<T = any>(ref: DocRef): Promise<T | null> {
+  const rows = await fetchRows(ref.table, (q) => q.eq('id', ref.id), 'id, data, updated_at');
+  return rows.length > 0 ? (rows[0].data as T) : null;
+}
+
 /** Change some fields of an existing record. */
 export async function updateDoc(ref: DocRef, patch: Record<string, any>): Promise<void> {
   const payload = clean(patch);
