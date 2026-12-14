@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { BookingMedication, Drug, BorrowedMedicationInfo, normalizePatientNamePrefix, formatDateToDMY } from '../types';
+import { toLocalIsoDate, BookingMedication, Drug, BorrowedMedicationInfo, normalizePatientNamePrefix, formatDateToDMY } from '../types';
 import { Plus, Trash, Image as ImageIcon, CheckCircle, Search, HelpCircle, X, Printer, Check, Copy, ChevronDown, ZoomIn, ZoomOut, RotateCcw, Maximize2, Eye, AlertTriangle, ArrowRight } from 'lucide-react';
 import { printElementByNewWindow } from '../utils/print';
 import { compressImage } from '../utils/imageCompressor';
@@ -209,8 +209,8 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   const [mode, setMode] = useState<'General' | 'Oncology'>(existingRecord ? existingRecord.mode : 'General');
   const [hn, setHn] = useState(existingRecord ? existingRecord.hn : '');
   const [patientName, setPatientName] = useState(existingRecord ? existingRecord.patientName : '');
-  const [dateOfUse, setDateOfUse] = useState(existingRecord ? existingRecord.dateOfUse : new Date().toISOString().split('T')[0]);
-  const [bookingDate, setBookingDate] = useState(existingRecord ? existingRecord.bookingDate : new Date().toISOString().split('T')[0]);
+  const [dateOfUse, setDateOfUse] = useState(existingRecord ? existingRecord.dateOfUse : toLocalIsoDate());
+  const [bookingDate, setBookingDate] = useState(existingRecord ? existingRecord.bookingDate : toLocalIsoDate());
   const [department, setDepartment] = useState(existingRecord ? existingRecord.department : '');
   const [pharmacyLocation, setPharmacyLocation] = useState(existingRecord ? existingRecord.pharmacyLocation || '' : '');
   const [patientType, setPatientType] = useState<'employee' | 'opd' | 'ipd' | 'it'>(
@@ -1022,7 +1022,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         // Clear forms
         setHn('');
         setPatientName('');
-        setBookingDate(new Date().toISOString().split('T')[0]);
+        setBookingDate(toLocalIsoDate());
         setPharmacyLocation('');
         setSelectedMeds([]);
         setBorrowList([]);

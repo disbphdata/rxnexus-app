@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { useApp, useAdminFeed } from '../context/AppContext';
-import {
+import { toLocalIsoDate,
   Booking,
   BookingMedication,
   Drug,
@@ -1336,7 +1336,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
   };
 
   const handleDownloadTemplate = () => {
-    const todayDDMMYYYY = formatDateToDDMMYYYY(new Date().toISOString().split('T')[0]);
+    const todayDDMMYYYY = formatDateToDDMMYYYY(toLocalIsoDate());
     const sampleData = [
       {
         HN: '0213000249',
@@ -1488,7 +1488,7 @@ export default function ExcelImportPanel({ onEditInBookingForm }: ExcelImportPan
         );
       };
 
-      const todayIso = new Date().toISOString().split('T')[0];
+      const todayIso = toLocalIsoDate();
       const seenInFileSignatures = new Map<string, number>();
       const nextRows: ParsedExcelRow[] = [];
       const missingDrugSet = new Set<string>();

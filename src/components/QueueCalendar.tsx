@@ -134,6 +134,7 @@ export default function QueueCalendar({ onNavigateToDashboardAction, focusReques
   // Calculate month-level booking counts for filter badges
   const monthBookings = bookings.filter((b) => {
     if (!b.dateOfUse) return false;
+    if (b.cancelStatus?.approved) return false;
     const parts = b.dateOfUse.split('-');
     if (parts.length !== 3) return false;
     const bYear = parseInt(parts[0], 10);
@@ -305,6 +306,7 @@ export default function QueueCalendar({ onNavigateToDashboardAction, focusReques
             // Query bookings allocated on this dateOfUse filtered by active tab
             const dayBookings = bookings.filter((b) => {
               if (b.dateOfUse !== dateStr) return false;
+              if (b.cancelStatus?.approved) return false;
               if (calendarTab === 'General') return isGeneralBooking(b);
               if (calendarTab === 'Oncology') return isOncologyBooking(b);
               if (calendarTab === 'IV') return isPharIVBooking(b);

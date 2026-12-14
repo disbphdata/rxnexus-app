@@ -86,6 +86,34 @@ export async function setDoc(ref: DocRef, data: Record<string, any>, options?: {
   emitLocalWrite({ table: ref.table, id: ref.id, row: row as Row });
 }
 
+/**
+ * Create a new record only if its id is still free. Returns false when another record
+ * already has this id (nothing is written then), so the caller can pick the next id.
+ */
+export async function insertNewDoc(ref: DocRef, data: Record<string, any>): Promise<boolean> {
+  const payload = clean({ ...data, id: ref.id });
+  const { data: row, error } = await supabase
+    .from(tableOf(ref.table))
+    .insert({ id: ref.id, data: payload })
+    .select('id, data, updated_at')
+    .single();
+  if (error) {
+    if ((error as any).code === '23505') return false;
+    fail(error, `create ${ref.table}/${ref.id}`);
+  }
+  emitLocalWrite({ table: ref.table, id: ref.id, row: row as Row });
+  return true;
+}
+
+/** Highest sequence number already used on the server for ids like `${prefix}NNN` (deleted ones too). */
+export async function maxIdSeqOnServer(table: TableName, prefix: string): Promise<number> {
+  const rows = await fetchRows(table, (q) => q.like('id', `${prefix}%`), 'id');
+  return rows.reduce((m, r) => {
+    const n = parseInt(String(r.id).slice(prefix.length), 10);
+    return !isNaN(n) && n > m ? n : m;
+  }, 0);
+}
+
 /** Change some fields of an existing record. */
 export async function updateDoc(ref: DocRef, patch: Record<string, any>): Promise<void> {
   const payload = clean(patch);

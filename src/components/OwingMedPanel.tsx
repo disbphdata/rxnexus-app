@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Search, CheckCircle, Clock, AlertTriangle, ShieldCheck, Check, Calendar, Filter, FileText, Printer, ArrowLeft } from 'lucide-react';
-import { Booking, formatDateToDMY } from '../types';
+import { toLocalIsoDate, Booking, formatDateToDMY } from '../types';
 
 export default function OwingMedPanel() {
   const {
@@ -17,11 +17,11 @@ export default function OwingMedPanel() {
 
   // Settings Filter Parameters - Mirroring ReportPrinter.tsx
   const [filterType, setFilterType] = useState<'useDate' | 'bookingDate'>('useDate');
-  const [startDate, setStartDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState<string>(toLocalIsoDate());
   const [endDate, setEndDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 3); // 3 days in advance reservation default
-    return d.toISOString().split('T')[0];
+    return toLocalIsoDate(d);
   });
   const [drugClass, setDrugClass] = useState<'All' | 'General' | 'Oncology'>('All');
   const [hnQuery, setHnQuery] = useState<string>('');

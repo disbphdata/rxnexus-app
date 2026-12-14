@@ -201,6 +201,19 @@ export interface OwingMedication {
   resolved: boolean;
 }
 
+/**
+ * Calendar date (YYYY-MM-DD) in hospital time (Asia/Bangkok).
+ * Do not use toISOString() for this: that is UTC, so before 07:00 it gives yesterday.
+ */
+export function toLocalIsoDate(d: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  } catch {
+    const t = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+    return t.toISOString().slice(0, 10);
+  }
+}
+
 export function formatDateToDMY(dateStr: string): string {
   if (!dateStr) return '';
   // If already formatted as DD-MM-YYYY, return as is
