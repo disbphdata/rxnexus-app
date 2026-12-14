@@ -34,7 +34,8 @@ interface AppContextType {
   fetchDrugs: (force?: boolean) => Promise<void>;
   fetchUsers: () => Promise<void>;
   fetchLogs: () => Promise<void>;
-  createBooking: (b: Partial<Booking>) => Promise<{ success: boolean; error?: string; booking?: Booking }>;
+  findDuplicateBooking: (hn: string, dateOfUse: string, drugIds: string[], excludeId?: string) => Promise<Booking | null>;
+  createBooking: (b: Partial<Booking> & { allowDuplicate?: boolean }) => Promise<{ success: boolean; error?: string; booking?: Booking; duplicateOf?: Booking }>;
   updateBooking: (id: string, b: Partial<Booking>) => Promise<{ success: boolean; error?: string }>;
   deleteBooking: (id: string) => Promise<{ success: boolean; error?: string }>;
   verifyPharmacist: (id: string, phLocation?: string, phName?: string) => Promise<boolean>;
@@ -1269,9 +1270,50 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   // Clinician Reserve orders booking CRUD
-  const createBooking = async (b: Partial<Booking>) => {
+  /**
+   * An existing booking for the same patient (HN), same date of use, sharing at least one medicine.
+   * Cancelled and deleted bookings don't count. Checks the server too, for bookings not loaded here.
+   */
+  const findDuplicateBooking = async (hn: string, dateOfUse: string, drugIds: string[], excludeId?: string): Promise<Booking | null> => {
+    const hnDigits = (hn || '').replace(/\D/g, '');
+    if (!hnDigits || !dateOfUse || drugIds.length === 0) return null;
+    const wanted = new Set(drugIds);
+    const matches = (x: Booking) =>
+      x.id !== excludeId &&
+      !(x as any).deleted &&
+      !x.cancelStatus?.approved &&
+      x.dateOfUse === dateOfUse &&
+      (x.hn || '').replace(/\D/g, '') === hnDigits &&
+      (x.medications || []).some((m) => wanted.has(m.drugId));
+    const local = bookings.find(matches);
+    if (local) return local;
+    try {
+      const rows = await fetchRows('bookings', (q) => q.eq('date_of_use', dateOfUse).eq('deleted', false));
+      const remote = rows.map((r) => rowToRecord<Booking>(r)).find(matches);
+      return remote || null;
+    } catch (e) {
+      console.warn('[createBooking] Could not check for duplicate bookings on server', e);
+      return null;
+    }
+  };
+
+  const createBooking = async (input: Partial<Booking> & { allowDuplicate?: boolean }) => {
+    const { allowDuplicate, ...b } = input;
     setLoading(true);
     try {
+      // Same patient + same date + same medicine already booked? Ask the user first
+      // (a return booking for borrowed medicine is expected to look like this).
+      if (!allowDuplicate && !b.returnFor) {
+        const dup = await findDuplicateBooking(b.hn || '', b.dateOfUse || '', (b.medications || []).map((m) => m.drugId));
+        if (dup) {
+          return {
+            success: false,
+            duplicateOf: dup,
+            error: `Duplicate of ${dup.id}`
+          };
+        }
+      }
+
       const today = toLocalIsoDate();
       const todayStr = today.replace(/-/g, '');
       
@@ -3041,6 +3083,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         fetchLogs,
         subscribeAdminFeed,
         createBooking,
+        findDuplicateBooking,
         updateBooking,
         deleteBooking,
         verifyPharmacist,
