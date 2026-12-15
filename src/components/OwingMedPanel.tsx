@@ -69,6 +69,7 @@ export default function OwingMedPanel() {
 
   // Load bookings that fit criteria
   const activeBookings = bookings.filter((b) => {
+    if (b.cancelStatus?.approved) return false;
     // 1. Filter by specific category (General vs Oncology)
     const matchesCategory = drugClass === 'All' ? true : b.mode === drugClass;
 
@@ -111,7 +112,7 @@ export default function OwingMedPanel() {
         </h2>
         <p className="text-xs text-white/90 leading-relaxed font-semibold">
           {language === 'TH'
-            ? 'ตรวจสอบ บันทึก และแก้ไขสถานะยาค้างรับจากคลัง ("ยังไม่ได้รับ") กดทำเครื่องหมายถูกที่ช่องหน้าชื่อยาค้างเพื่อแจกจ่ายสัญญาณระบบด่วนแจ้งตู้ปูดสเตชั่นทันที!'
+            ? 'ตรวจสอบ บันทึก และแก้ไขสถานะยาค้างรับจากคลัง ("ยังไม่ได้รับ") ติ๊กช่องหน้าชื่อยาที่ยังไม่ได้รับ ระบบจะแจ้งเตือนคลังยาทันที'
             : 'Track and manage outstanding medication line gaps. Check the checkbox immediately in front of each drug name to flag the drug as NOT READY in inventory, triggering dispatcher notifications.'}
         </p>
       </div>

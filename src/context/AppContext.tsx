@@ -18,6 +18,8 @@ interface Alert {
 
 interface AppContextType {
   currentUser: User | null;
+  /** false until the saved sign-in has been checked with the server */
+  authChecked: boolean;
   bookings: Booking[];
   drugs: Drug[];
   users: User[];
@@ -3065,6 +3067,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     <AppContext.Provider
       value={{
         currentUser,
+        authChecked,
         bookings,
         drugs,
         users,

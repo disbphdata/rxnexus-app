@@ -770,6 +770,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
   // Add prescription line
   const handleAddMedItem = () => {
     if (!activeDrugId) return;
+    const addQty = Math.max(1, activeQty);
 
     const drug = drugs.find((d) => d.id === activeDrugId);
     if (!drug) return;
@@ -780,7 +781,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
       setSelectedMeds((prev) =>
         prev.map((item) => {
           if (item.drugId === activeDrugId) {
-            const newQty = item.quantity + activeQty;
+            const newQty = item.quantity + addQty;
             return {
               ...item,
               quantity: newQty,
@@ -796,10 +797,10 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
         drugId: drug.id,
         drugName: drug.name,
         stockCode: drug.stockCode,
-        quantity: activeQty,
+        quantity: addQty,
         priceType: patientType,
         unitPrice,
-        totalPrice: unitPrice * activeQty
+        totalPrice: unitPrice * addQty
       };
       setSelectedMeds((prev) => [...prev, newItem]);
     }
@@ -917,7 +918,49 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
     };
 
     if (isEdit) {
+      // Keep who made the booking: the editor is recorded in the log instead.
+      delete payload.staff.creatorName;
+
+      // A change of patient, date or medicine after the pharmacist (or the
+      // stock clerk) acted must go back through both checks.
+      const medKey = (list: BookingMedication[] = []) =>
+        list.map((m) => `${m.drugId}:${m.quantity}`).sort().join('|');
+      const medsChanged = !!existingRecord && medKey(existingRecord.medications) !== medKey(selectedMeds);
+      const clinicalChanged =
+        !!existingRecord &&
+        (medsChanged ||
+          (existingRecord.hn || '').replace(/\D/g, '') !== (payload.hn || '').replace(/\D/g, '') ||
+          existingRecord.dateOfUse !== payload.dateOfUse);
+      const wasVerified = existingRecord?.pharmacistVerification?.status === 'Verified';
+      const clerkActed = !!existingRecord?.clerkVerification && existingRecord.clerkVerification.status !== 'Pending';
+      let sentForReverify = false;
+      if (clinicalChanged && wasVerified) {
+        sentForReverify = true;
+        payload.pharmacistVerification = {
+          status: 'Pending',
+          verifiedBy: '',
+          verifiedAt: '',
+          reverifyRequested: true,
+          isResubmitted: true,
+          resubmittedAt: new Date().toISOString(),
+          resubmittedBy: currentUser?.name || 'Staff'
+        };
+      }
+      if (medsChanged && clerkActed) {
+        const prev = existingRecord!.clerkVerification;
+        payload.clerkVerification = {
+          status: 'Pending',
+          verifiedBy: '',
+          verifiedAt: '',
+          orderedBy: '',
+          orderedAt: '',
+          arrivalNote: '',
+          orderNote: `[แก้รายการยาหลังคลังดำเนินการ ${toLocalIsoDate()} โดย ${currentUser?.name || 'Staff'}: เดิมสถานะ ${prev.status}${prev.orderedBy ? `, สั่งโดย ${prev.orderedBy}` : ''}, ยาเดิม ${(existingRecord!.medications || []).map((m) => `${m.drugName} x${m.quantity}`).join(', ')}]${prev.orderNote ? ' ' + prev.orderNote : ''}`
+        };
+      }
+
       if (existingRecord?.pharmacistVerification?.status === 'Rejected' || existingRecord?.pharmacistVerification?.reverifyRequested) {
+        sentForReverify = true;
         payload.pharmacistVerification = {
           status: 'Pending',
           reverifyRequested: true,
@@ -948,7 +991,11 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
 
       const result = await updateBooking(editId, payload);
       if (result.success) {
-        setSuccessMsg(language === 'TH' ? 'แก้ไขและส่งข้อมูล Re-verify สำเร็จ!' : 'Record updated and sent for Re-verify!');
+        setSuccessMsg(
+          sentForReverify
+            ? (language === 'TH' ? 'แก้ไขและส่งข้อมูล Re-verify สำเร็จ!' : 'Record updated and sent for Re-verify!')
+            : (language === 'TH' ? 'แก้ไขใบจองสำเร็จ' : 'Record updated')
+        );
         if (borrowList.some(b => !b.returned)) {
           spawnAlert(
             language === 'TH'
@@ -1539,8 +1586,9 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
               id="active-qty-input"
               type="number"
               min="1"
-              value={activeQty}
-              onChange={(e) => setActiveQty(Math.max(1, parseInt(e.target.value) || 1))}
+              value={activeQty || ''}
+              onChange={(e) => setActiveQty(Math.max(0, parseInt(e.target.value) || 0))}
+              onBlur={() => setActiveQty((q) => Math.max(1, q))}
               className="w-full bg-slate-50 border border-slate-200 px-3 py-2 rounded-lg text-xs focus:outline-hidden text-center"
             />
           </div>
@@ -1821,8 +1869,9 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                 <input
                   type="number"
                   min="1"
-                  value={borrowQty}
-                  onChange={(e) => setBorrowQty(Math.max(1, parseInt(e.target.value) || 1))}
+                  value={borrowQty || ''}
+                  onChange={(e) => setBorrowQty(Math.max(0, parseInt(e.target.value) || 0))}
+                  onBlur={() => setBorrowQty((q) => Math.max(1, q))}
                   className="w-full bg-white border border-amber-300 p-2 rounded-lg text-xs font-semibold focus:outline-hidden text-center"
                 />
               </div>
@@ -1941,7 +1990,7 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
                   const newBorrow: BorrowedMedicationInfo = {
                     borrowedDrugId: borrowDrugId,
                     borrowedDrugName: dName,
-                    quantity: borrowQty,
+                    quantity: Math.max(1, borrowQty),
                     borrowedFromHn: borrowFromHn.trim(),
                     borrowedFromPatientName: borrowFromPatientName.trim(),
                     borrowedAt: new Date().toISOString(),

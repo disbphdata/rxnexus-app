@@ -1490,7 +1490,9 @@ const HeaderGlobalSearch = React.memo(function HeaderGlobalSearch({
 });
 
 function MainAppShell() {
-  const { currentUser } = useApp();
+  const { currentUser, authChecked } = useApp();
+  // Until the saved sign-in is checked, show a spinner rather than an empty dashboard.
+  if (currentUser && !authChecked) return <LoadingSpinner />;
   return currentUser ? <DashboardLayout /> : <AuthGate />;
 }
 
