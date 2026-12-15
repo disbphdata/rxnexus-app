@@ -38,6 +38,50 @@ interface DataTableProps {
   onOpenDuplicateReview?: () => void;
 }
 
+/** Shows what was changed after the pharmacist verified or the clerk ordered. */
+function EditNoticeBox({
+  booking,
+  canAcknowledge,
+  onAcknowledge,
+  compact
+}: {
+  booking: Booking;
+  canAcknowledge?: boolean;
+  onAcknowledge?: () => void;
+  compact?: boolean;
+}) {
+  const n = booking.editNotice;
+  if (!n || !n.changes?.length) return null;
+  const when = new Date(n.at).toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (n.acknowledgedAt) {
+    if (compact) return null;
+    return (
+      <div className="text-[10px] text-slate-500 border border-slate-200 rounded-lg p-1.5 bg-slate-50">
+        แก้ไขหลังตรวจ/สั่ง ({when} โดย {n.by}): {n.changes.join(', ')} · รับทราบโดย {n.acknowledgedBy}
+      </div>
+    );
+  }
+  return (
+    <div className="text-[10px] text-orange-900 border border-orange-300 rounded-lg p-1.5 bg-orange-50 space-y-0.5">
+      <div className="font-bold">⚠️ มีการแก้ไขหลัง{n.clerkStatusAtEdit && n.clerkStatusAtEdit !== 'Pending' ? 'คลังสั่งยาแล้ว' : 'เภสัชตรวจแล้ว'} ({when} โดย {n.by})</div>
+      <ul className="list-disc pl-4">
+        {n.changes.map((c, i) => (
+          <li key={i}>{c}</li>
+        ))}
+      </ul>
+      {canAcknowledge && onAcknowledge && (
+        <button
+          type="button"
+          onClick={onAcknowledge}
+          className="mt-0.5 px-2 py-0.5 bg-orange-600 hover:bg-orange-700 text-white rounded text-[10px] font-bold cursor-pointer"
+        >
+          รับทราบ (คลัง)
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function DataTable({
   onEditClick,
   onPrintClick,
@@ -911,6 +955,17 @@ export default function DataTable({
                               </div>
                             </div>
                           )}
+
+                          <EditNoticeBox
+                            booking={b}
+                            compact
+                            canAcknowledge={canVerifyAsClerk}
+                            onAcknowledge={() =>
+                              updateBooking(b.id, {
+                                editNotice: { ...b.editNotice!, acknowledgedBy: currentUser?.name || 'Staff', acknowledgedAt: new Date().toISOString() }
+                              })
+                            }
+                          />
 
                           {/* Stock Confirmation 2-Step Status & Timestamps */}
                           <div 
@@ -1992,6 +2047,8 @@ export default function DataTable({
                   )}
                 </div>
 
+                <EditNoticeBox booking={activeVerifyingBooking} />
+
                 {/* Medications Table (Full list visible without inner vertical scroll) */}
                 <div className="space-y-1.5 min-w-0">
                   <span className="text-xs uppercase font-extrabold tracking-wide text-slate-500 flex items-center justify-between">
@@ -2587,6 +2644,7 @@ export default function DataTable({
               )}
 
               {/* Medications Table */}
+              <EditNoticeBox booking={confirmingClerkBooking} />
               <div className="space-y-1">
                 <div className="flex justify-between items-center">
                   <span className="text-[10px] font-bold text-slate-400 uppercase">

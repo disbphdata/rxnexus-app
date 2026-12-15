@@ -946,16 +946,27 @@ export default function BookingForm({ editId, onSuccess, onCancel }: BookingForm
           resubmittedBy: currentUser?.name || 'Staff'
         };
       }
-      if (medsChanged && clerkActed) {
-        const prev = existingRecord!.clerkVerification;
-        payload.clerkVerification = {
-          status: 'Pending',
-          verifiedBy: '',
-          verifiedAt: '',
-          orderedBy: '',
-          orderedAt: '',
-          arrivalNote: '',
-          orderNote: `[แก้รายการยาหลังคลังดำเนินการ ${toLocalIsoDate()} โดย ${currentUser?.name || 'Staff'}: เดิมสถานะ ${prev.status}${prev.orderedBy ? `, สั่งโดย ${prev.orderedBy}` : ''}, ยาเดิม ${(existingRecord!.medications || []).map((m) => `${m.drugName} x${m.quantity}`).join(', ')}]${prev.orderNote ? ' ' + prev.orderNote : ''}`
+      if (clinicalChanged && (wasVerified || clerkActed)) {
+        // Keep the clerk's status (the order stands) but tell everyone what changed.
+        const prev = existingRecord!;
+        const changes: string[] = [];
+        if ((prev.hn || '') !== (payload.hn || '')) changes.push(`HN: ${prev.hn} → ${payload.hn}`);
+        if (prev.dateOfUse !== payload.dateOfUse) changes.push(`วันใช้ยา: ${formatDateToDMY(prev.dateOfUse)} → ${formatDateToDMY(payload.dateOfUse)}`);
+        const oldMeds = prev.medications || [];
+        selectedMeds.forEach((m) => {
+          const o = oldMeds.find((x) => x.drugId === m.drugId);
+          if (!o) changes.push(`เพิ่มยา: ${m.drugName} x${m.quantity}`);
+          else if (o.quantity !== m.quantity) changes.push(`จำนวน ${m.drugName}: ${o.quantity} → ${m.quantity}`);
+        });
+        oldMeds.forEach((o) => {
+          if (!selectedMeds.some((m) => m.drugId === o.drugId)) changes.push(`ตัดยาออก: ${o.drugName} x${o.quantity}`);
+        });
+        const open = prev.editNotice && !prev.editNotice.acknowledgedAt ? prev.editNotice.changes : [];
+        payload.editNotice = {
+          at: new Date().toISOString(),
+          by: currentUser?.name || 'Staff',
+          changes: [...open, ...changes],
+          clerkStatusAtEdit: prev.clerkVerification?.status || 'Pending'
         };
       }
 
