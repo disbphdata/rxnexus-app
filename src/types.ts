@@ -172,6 +172,17 @@ export interface Booking {
   // Set when this booking replaces medicine that another patient borrowed from this HN
   returnFor?: BookingReturnFor;
   importSource?: 'excel' | 'manual';
+  // Set when patient, date or medicine is edited after the pharmacist verified or the clerk acted
+  editNotice?: BookingEditNotice;
+}
+
+export interface BookingEditNotice {
+  at: string;
+  by: string;
+  changes: string[];
+  clerkStatusAtEdit?: string;
+  acknowledgedBy?: string;
+  acknowledgedAt?: string;
 }
 
 export interface SystemLog {

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useDeferredValue } from 'react';
 import { useApp } from '../context/AppContext';
 import { i18n } from '../lib/i18n';
-import { Booking, formatDateToDMY, normalizePatientNamePrefix, normalizePatientNameForMatch } from '../types';
+import { Booking, formatDateToDMY, toLocalIsoDate, normalizePatientNamePrefix, normalizePatientNameForMatch } from '../types';
 import {
   Eye,
   CheckCircle,
@@ -36,6 +36,50 @@ interface DataTableProps {
   onSyncSearchQuery?: (query: string) => void;
   pendingCalendarAction?: { bookingId: string; mode: 'pharmacist' | 'stock'; nonce: number } | null;
   onOpenDuplicateReview?: () => void;
+}
+
+/** Shows what was changed after the pharmacist verified or the clerk ordered. */
+function EditNoticeBox({
+  booking,
+  canAcknowledge,
+  onAcknowledge,
+  compact
+}: {
+  booking: Booking;
+  canAcknowledge?: boolean;
+  onAcknowledge?: () => void;
+  compact?: boolean;
+}) {
+  const n = booking.editNotice;
+  if (!n || !n.changes?.length) return null;
+  const when = new Date(n.at).toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (n.acknowledgedAt) {
+    if (compact) return null;
+    return (
+      <div className="text-[10px] text-slate-500 border border-slate-200 rounded-lg p-1.5 bg-slate-50">
+        แก้ไขหลังตรวจ/สั่ง ({when} โดย {n.by}): {n.changes.join(', ')} · รับทราบโดย {n.acknowledgedBy}
+      </div>
+    );
+  }
+  return (
+    <div className="text-[10px] text-orange-900 border border-orange-300 rounded-lg p-1.5 bg-orange-50 space-y-0.5">
+      <div className="font-bold">⚠️ มีการแก้ไขหลัง{n.clerkStatusAtEdit && n.clerkStatusAtEdit !== 'Pending' ? 'คลังสั่งยาแล้ว' : 'เภสัชตรวจแล้ว'} ({when} โดย {n.by})</div>
+      <ul className="list-disc pl-4">
+        {n.changes.map((c, i) => (
+          <li key={i}>{c}</li>
+        ))}
+      </ul>
+      {canAcknowledge && onAcknowledge && (
+        <button
+          type="button"
+          onClick={onAcknowledge}
+          className="mt-0.5 px-2 py-0.5 bg-orange-600 hover:bg-orange-700 text-white rounded text-[10px] font-bold cursor-pointer"
+        >
+          รับทราบ (คลัง)
+        </button>
+      )}
+    </div>
+  );
 }
 
 export default function DataTable({
@@ -342,7 +386,9 @@ export default function DataTable({
 
   // Counts
   const pendingVerifyCount = bookings.filter((b) => isWithinVisibleDateWindow(b) && isPendingVerifyBooking(b)).length;
-  const rejectedCount = bookings.filter((b) => b.pharmacistVerification?.status === 'Rejected').length;
+  const rejectedCount = bookings.filter(
+    (b) => isWithinVisibleDateWindow(b) && !b.cancelStatus?.approved && b.pharmacistVerification?.status === 'Rejected'
+  ).length;
   const cancelReqCount = bookings.filter((b) => b.cancelStatus?.isRequested === true && !b.cancelStatus?.approved).length;
 
   const getOncoWaitingTime = (b: Booking) => {
@@ -410,9 +456,9 @@ export default function DataTable({
     } else if (activeTab === 'PendingVerify') {
       belongsToTab = isPendingVerifyBooking(b);
     } else if (activeTab === 'Hold') {
-      belongsToTab = b.holdStatus?.isHeld === true;
+      belongsToTab = b.holdStatus?.isHeld === true && !b.cancelStatus?.approved;
     } else if (activeTab === 'Rejected') {
-      belongsToTab = b.pharmacistVerification?.status === 'Rejected';
+      belongsToTab = b.pharmacistVerification?.status === 'Rejected' && !b.cancelStatus?.approved;
     } else if (activeTab === 'CancelRequested') {
       belongsToTab = b.cancelStatus?.isRequested === true && !b.cancelStatus?.approved;
     }
@@ -910,6 +956,17 @@ export default function DataTable({
                             </div>
                           )}
 
+                          <EditNoticeBox
+                            booking={b}
+                            compact
+                            canAcknowledge={canVerifyAsClerk}
+                            onAcknowledge={() =>
+                              updateBooking(b.id, {
+                                editNotice: { ...b.editNotice!, acknowledgedBy: currentUser?.name || 'Staff', acknowledgedAt: new Date().toISOString() }
+                              })
+                            }
+                          />
+
                           {/* Stock Confirmation 2-Step Status & Timestamps */}
                           <div 
                             className="group relative flex flex-col gap-0.5 text-[10px] p-1.5 rounded-lg border bg-white border-slate-250 cursor-help"
@@ -1298,7 +1355,7 @@ export default function DataTable({
                           )}
 
                           {/* Doctor & Nurse Clinical Hold + Rollover Option Choices */}
-                          {canHoldAndRollover && (
+                          {canHoldAndRollover && !b.cancelStatus?.approved && (
                             <div className="flex gap-1.5 items-center border-l border-slate-200 pl-2 font-sans">
                               {!b.holdStatus?.isHeld ? (
                                 <div className="flex flex-col gap-1">
@@ -1601,6 +1658,7 @@ export default function DataTable({
                   type="date"
                   required
                   value={rolloverDate}
+                  min={toLocalIsoDate()}
                   onChange={(e) => setRolloverDate(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded text-xs focus:ring-2 focus:ring-emerald-500/20 focus:outline-hidden"
                 />
@@ -1647,8 +1705,25 @@ export default function DataTable({
                 type="button"
                 disabled={!rolloverDate || !holdReason.trim() || !nurseName.trim()}
                 onClick={() => {
+                  const dateMoved = rolloverDate !== unholdingBooking.dateOfUse;
+                  if (dateMoved && rolloverDate < toLocalIsoDate()) {
+                    spawnAlert(language === 'TH' ? 'วันใช้ยาใหม่ต้องไม่ใช่วันที่ผ่านมาแล้ว' : 'The new date cannot be in the past.', 'error');
+                    return;
+                  }
                   updateBooking(unholdingBooking.id, {
                     dateOfUse: rolloverDate,
+                    ...(dateMoved
+                      ? {
+                          pharmacistVerification: { status: 'Pending', verifiedBy: '', verifiedAt: '' },
+                          rolloverStatus: {
+                            originalDateOfUse: unholdingBooking.dateOfUse,
+                            newDateOfUse: rolloverDate,
+                            reason: holdReason,
+                            notifyingNurse: nurseName,
+                            rolledOverAt: new Date().toISOString()
+                          }
+                        }
+                      : {}),
                     holdStatus: {
                       isHeld: false,
                       reason: unholdingBooking.holdStatus?.reason || '',
@@ -1693,6 +1768,7 @@ export default function DataTable({
                   type="date"
                   required
                   value={rolloverDate}
+                  min={toLocalIsoDate()}
                   onChange={(e) => setRolloverDate(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 p-2 rounded text-xs focus:ring-2 focus:ring-purple-500/20 focus:outline-hidden"
                 />
@@ -1737,8 +1813,12 @@ export default function DataTable({
               </button>
               <button
                 type="button"
-                disabled={!rolloverDate || !holdReason.trim() || !nurseName.trim()}
+                disabled={!rolloverDate || rolloverDate === rollingBooking.dateOfUse || !holdReason.trim() || !nurseName.trim()}
                 onClick={() => {
+                  if (rolloverDate < toLocalIsoDate()) {
+                    spawnAlert(language === 'TH' ? 'วันใช้ยาใหม่ต้องไม่ใช่วันที่ผ่านมาแล้ว' : 'The new date cannot be in the past.', 'error');
+                    return;
+                  }
                   updateBooking(rollingBooking.id, {
                     dateOfUse: rolloverDate,
                     pharmacistVerification: {
@@ -1966,6 +2046,8 @@ export default function DataTable({
                     </div>
                   )}
                 </div>
+
+                <EditNoticeBox booking={activeVerifyingBooking} />
 
                 {/* Medications Table (Full list visible without inner vertical scroll) */}
                 <div className="space-y-1.5 min-w-0">
@@ -2562,6 +2644,7 @@ export default function DataTable({
               )}
 
               {/* Medications Table */}
+              <EditNoticeBox booking={confirmingClerkBooking} />
               <div className="space-y-1">
                 <div className="flex justify-between items-center">
                   <span className="text-[10px] font-bold text-slate-400 uppercase">

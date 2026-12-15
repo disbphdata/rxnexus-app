@@ -18,6 +18,8 @@ interface Alert {
 
 interface AppContextType {
   currentUser: User | null;
+  /** false until the saved sign-in has been checked with the server */
+  authChecked: boolean;
   bookings: Booking[];
   drugs: Drug[];
   users: User[];
@@ -1749,6 +1751,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (b.medicineReceived !== undefined) updateData.medicineReceived = b.medicineReceived;
       if (b.pdfPrinted !== undefined) updateData.pdfPrinted = b.pdfPrinted;
       if (b.stickerPrinted !== undefined) updateData.stickerPrinted = b.stickerPrinted;
+      if (b.editNotice !== undefined) updateData.editNotice = b.editNotice;
       
       if (b.holdStatus !== undefined) {
         const currentHold = existing?.holdStatus || {};
@@ -3065,6 +3068,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     <AppContext.Provider
       value={{
         currentUser,
+        authChecked,
         bookings,
         drugs,
         users,
