@@ -114,7 +114,11 @@ export default function DataTable({
   const t = i18n[language];
 
   // Selected classification tab: All vs General vs Oncology vs PendingVerify vs Hold vs Rejected vs CancelRequested
-  const [activeTab, setActiveTab] = useState<'All' | 'General' | 'Oncology' | 'PendingVerify' | 'Hold' | 'Rejected' | 'CancelRequested'>('All');
+  type DashTab = 'All' | 'General' | 'Oncology' | 'PendingVerify' | 'AwaitOrder' | 'AwaitArrival' | 'Hold' | 'Rejected' | 'CancelRequested';
+  // The stock clerk opens on the cases still to be ordered.
+  const [activeTab, setActiveTab] = useState<DashTab>(() =>
+    currentUser?.role === 'Pharmacy Stock Clerk' ? 'AwaitOrder' : 'All'
+  );
   const deferredSearchQuery = useDeferredValue(initialSearchQuery.trim());
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [selectedImageZoom, setSelectedImageZoom] = useState<number>(1);
@@ -391,6 +395,16 @@ export default function DataTable({
   ).length;
   const cancelReqCount = bookings.filter((b) => b.cancelStatus?.isRequested === true && !b.cancelStatus?.approved).length;
 
+  // Stock queues: verified by the pharmacist but not yet ordered / ordered but not yet arrived.
+  const isAwaitOrder = (b: Booking) =>
+    !b.cancelStatus?.approved &&
+    b.pharmacistVerification?.status === 'Verified' &&
+    b.clerkVerification?.status !== 'Accepted' &&
+    b.clerkVerification?.status !== 'Ready-to-use';
+  const isAwaitArrival = (b: Booking) => !b.cancelStatus?.approved && b.clerkVerification?.status === 'Accepted';
+  const awaitOrderCount = bookings.filter((b) => isWithinVisibleDateWindow(b) && isAwaitOrder(b)).length;
+  const awaitArrivalCount = bookings.filter((b) => isWithinVisibleDateWindow(b) && isAwaitArrival(b)).length;
+
   const getOncoWaitingTime = (b: Booking) => {
     if (b.mode !== 'Oncology') return null;
     const startTimeStr = b.pharmacistVerification?.resubmittedAt || b.createdAt;
@@ -455,6 +469,10 @@ export default function DataTable({
       belongsToTab = hasOncologyDrug || isOncologyWard || b.mode === 'Oncology';
     } else if (activeTab === 'PendingVerify') {
       belongsToTab = isPendingVerifyBooking(b);
+    } else if (activeTab === 'AwaitOrder') {
+      belongsToTab = isAwaitOrder(b);
+    } else if (activeTab === 'AwaitArrival') {
+      belongsToTab = isAwaitArrival(b);
     } else if (activeTab === 'Hold') {
       belongsToTab = b.holdStatus?.isHeld === true && !b.cancelStatus?.approved;
     } else if (activeTab === 'Rejected') {
@@ -555,6 +573,42 @@ export default function DataTable({
                 activeTab === 'PendingVerify' ? 'bg-white text-indigo-700' : 'bg-indigo-100 text-indigo-700'
               }`}>
                 {pendingVerifyCount}
+              </span>
+            )}
+          </button>
+          <button
+            id="tab-await-order-btn"
+            onClick={() => setActiveTab('AwaitOrder')}
+            title={language === 'TH' ? 'เภสัชตรวจผ่านแล้ว คลังยังไม่ได้กดยืนยันสั่งซื้อ (1/2)' : 'Verified, not ordered yet'}
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'AwaitOrder' ? 'bg-orange-600 text-white shadow-xs' : 'text-orange-700 hover:bg-orange-50'
+            }`}
+          >
+            <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>{language === 'TH' ? 'คลัง: รอสั่งซื้อ' : 'Stock: To order'}</span>
+            {awaitOrderCount > 0 && (
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
+                activeTab === 'AwaitOrder' ? 'bg-white text-orange-700' : 'bg-orange-100 text-orange-700'
+              }`}>
+                {awaitOrderCount}
+              </span>
+            )}
+          </button>
+          <button
+            id="tab-await-arrival-btn"
+            onClick={() => setActiveTab('AwaitArrival')}
+            title={language === 'TH' ? 'คลังสั่งซื้อแล้ว (1/2) รอกดยืนยันของมาถึง (2/2)' : 'Ordered, waiting for arrival'}
+            className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'AwaitArrival' ? 'bg-teal-600 text-white shadow-xs' : 'text-teal-700 hover:bg-teal-50'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>{language === 'TH' ? 'คลัง: รอของมาถึง' : 'Stock: Awaiting arrival'}</span>
+            {awaitArrivalCount > 0 && (
+              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
+                activeTab === 'AwaitArrival' ? 'bg-white text-teal-700' : 'bg-teal-100 text-teal-700'
+              }`}>
+                {awaitArrivalCount}
               </span>
             )}
           </button>
