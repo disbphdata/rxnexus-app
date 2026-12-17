@@ -395,10 +395,11 @@ export default function DataTable({
   ).length;
   const cancelReqCount = bookings.filter((b) => b.cancelStatus?.isRequested === true && !b.cancelStatus?.approved).length;
 
-  // Stock queues: verified by the pharmacist but not yet ordered / ordered but not yet arrived.
+  // Stock queues: not yet ordered (including cases the pharmacist has not reviewed yet,
+  // so stock can still order in time) / ordered but not yet arrived.
   const isAwaitOrder = (b: Booking) =>
     !b.cancelStatus?.approved &&
-    b.pharmacistVerification?.status === 'Verified' &&
+    b.pharmacistVerification?.status !== 'Rejected' &&
     b.clerkVerification?.status !== 'Accepted' &&
     b.clerkVerification?.status !== 'Ready-to-use';
   const isAwaitArrival = (b: Booking) => !b.cancelStatus?.approved && b.clerkVerification?.status === 'Accepted';
@@ -579,7 +580,7 @@ export default function DataTable({
           <button
             id="tab-await-order-btn"
             onClick={() => setActiveTab('AwaitOrder')}
-            title={language === 'TH' ? 'เภสัชตรวจผ่านแล้ว คลังยังไม่ได้กดยืนยันสั่งซื้อ (1/2)' : 'Verified, not ordered yet'}
+            title={language === 'TH' ? 'ใบที่คลังยังไม่ได้กดยืนยันสั่งซื้อ (1/2) รวมใบที่เภสัชยังไม่ตรวจ (ไม่รวมใบ Verify ไม่ผ่าน)' : 'Not ordered yet, including cases not verified yet'}
             className={`lg:flex-auto px-2 xl:px-3 py-2 font-semibold text-[11px] xl:text-xs rounded-lg transition-all whitespace-nowrap flex items-center justify-center gap-1 cursor-pointer ${
               activeTab === 'AwaitOrder' ? 'bg-orange-600 text-white shadow-xs' : 'text-orange-700 hover:bg-orange-50'
             }`}
@@ -1333,7 +1334,7 @@ export default function DataTable({
                           )}
 
                           {/* Stock 2-Step Confirmation Trigger (1. Confirm Purchase Order -> 2. Confirm Arrived) */}
-                          {!b.cancelStatus?.approved && canVerifyAsClerk && phVerifiedValueDone && !clerkVerifiedValueDone && (
+                          {!b.cancelStatus?.approved && canVerifyAsClerk && b.pharmacistVerification?.status !== 'Rejected' && !clerkVerifiedValueDone && (
                             <button
                               id={`verify-clerk-${b.id}`}
                               type="button"
@@ -2699,6 +2700,13 @@ export default function DataTable({
 
               {/* Medications Table */}
               <EditNoticeBox booking={confirmingClerkBooking} />
+              {confirmingClerkBooking.pharmacistVerification?.status !== 'Verified' && (
+                <div className="text-[11px] text-rose-800 bg-rose-50 border border-rose-300 rounded-lg p-2 font-semibold">
+                  ⚠️ {language === 'TH'
+                    ? 'ใบนี้เภสัชกรยังไม่ได้ Verify กดยืนยันได้ในกรณีจำเป็นต้องสั่งยาก่อน ระบบจะบันทึกไว้ว่าสั่งก่อนเภสัชตรวจ และเภสัชกรยังต้องตรวจใบนี้ภายหลัง'
+                    : 'Not verified by a pharmacist yet. You can still confirm if the order cannot wait; it will be recorded as ordered before verification.'}
+                </div>
+              )}
               <div className="space-y-1">
                 <div className="flex justify-between items-center">
                   <span className="text-[10px] font-bold text-slate-400 uppercase">
@@ -2794,7 +2802,10 @@ export default function DataTable({
                 onClick={async () => {
                   const targetId = confirmingClerkBooking.id;
                   const opName = clerkOperatorName;
-                  const noteVal = clerkActionNote;
+                  const preVerify = confirmingClerkBooking.pharmacistVerification?.status !== 'Verified';
+                  const noteVal = preVerify
+                    ? `[ดำเนินการก่อนเภสัช Verify]${clerkActionNote.trim() ? ' ' + clerkActionNote.trim() : ''}`
+                    : clerkActionNote;
                   setConfirmingClerkBooking(null);
                   await verifyClerk(targetId, opName, noteVal);
                 }}
