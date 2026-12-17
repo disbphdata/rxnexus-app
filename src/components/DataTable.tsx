@@ -577,6 +577,7 @@ export default function DataTable({
               </span>
             )}
           </button>
+          {canVerifyAsClerk && (<>
           <button
             id="tab-await-order-btn"
             onClick={() => setActiveTab('AwaitOrder')}
@@ -613,6 +614,7 @@ export default function DataTable({
               </span>
             )}
           </button>
+          </>)}
           <button
             id="tab-hold-btn"
             onClick={() => setActiveTab('Hold')}
