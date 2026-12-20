@@ -359,3 +359,11 @@ export const GETTING_STARTED: React.ReactNode[] = [
   <>ช่องค้นหาด้านบน: พิมพ์ HN หรือชื่อผู้ป่วยเพื่อหาใบจองได้จากทุกหน้า</>,
   <>สลับภาษา TH / EN ได้ที่แถบด้านบน</>
 ];
+
+/** Who to contact for help with the app (shown small at the end of the guide and in the PDFs). */
+export const SUPPORT_CONTACT = {
+  title: 'ติดต่อสอบถาม / แจ้งปัญหาการใช้งาน',
+  name: 'ปรียพัศ (โอ)',
+  phone: '062-898-8744',
+  lineQr: '/line-qr-contact.png'
+};

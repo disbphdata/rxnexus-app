@@ -13,7 +13,7 @@ import {
   Ban
 } from 'lucide-react';
 
-import { ROLE_GUIDES, FAQ, OVERVIEW_STEPS, STATUS_MEANINGS, GETTING_STARTED, type GuideRoleKey } from '../lib/roleGuideContent';
+import { ROLE_GUIDES, FAQ, OVERVIEW_STEPS, STATUS_MEANINGS, GETTING_STARTED, SUPPORT_CONTACT, type GuideRoleKey } from '../lib/roleGuideContent';
 
 type GuideRoleTab = 'overview' | GuideRoleKey | 'faq';
 
@@ -242,6 +242,22 @@ export default function RoleInstructionTab() {
           ))}
         </div>
       )}
+
+      {/* Contact */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex items-center gap-3 max-w-md">
+        <img src={SUPPORT_CONTACT.lineQr} alt="LINE QR" className="w-20 h-20 shrink-0 rounded" />
+        <div className="text-xs text-slate-700 space-y-0.5">
+          <p className="font-bold text-slate-800">{SUPPORT_CONTACT.title}</p>
+          <p>{SUPPORT_CONTACT.name}</p>
+          <p>
+            โทร{' '}
+            <a href={`tel:${SUPPORT_CONTACT.phone.replace(/-/g, '')}`} className="font-semibold text-blue-700 hover:underline">
+              {SUPPORT_CONTACT.phone}
+            </a>
+          </p>
+          <p className="text-slate-500">หรือสแกน QR เพื่อเพิ่มเพื่อนทาง LINE</p>
+        </div>
+      </div>
     </div>
   );
 }
