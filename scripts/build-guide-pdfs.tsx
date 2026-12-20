@@ -12,12 +12,14 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import {
   ROLE_GUIDES,
   FAQ,
   OVERVIEW_STEPS,
   STATUS_MEANINGS,
   GETTING_STARTED,
+  SUPPORT_CONTACT,
   type GuideRoleKey,
   type RoleGuide
 } from '../src/lib/roleGuideContent';
@@ -33,6 +35,20 @@ const ROLE_COLORS: Record<GuideRoleKey, [string, string]> = {
   admin: ['#4338ca', '#1e293b']
 };
 const STEP_COLORS = ['#2563eb', '#059669', '#d97706', '#4f46e5'];
+
+const QR_DATA_URL = 'data:image/png;base64,' +
+  readFileSync(path.resolve(process.cwd(), 'public', SUPPORT_CONTACT.lineQr.replace(/^\//, ''))).toString('base64');
+
+const Contact = () => (
+  <div className="contact">
+    <img src={QR_DATA_URL} alt="LINE QR" />
+    <div>
+      <p><strong>{SUPPORT_CONTACT.title}</strong></p>
+      <p>{SUPPORT_CONTACT.name} · โทร {SUPPORT_CONTACT.phone}</p>
+      <p style={{ color: '#64748b' }}>หรือสแกน QR เพื่อเพิ่มเพื่อนทาง LINE</p>
+    </div>
+  </div>
+);
 
 const thaiDate = () => {
   const d = new Date();
@@ -73,6 +89,9 @@ li { margin: 2px 0; }
 .when { font-size: 9pt; color: #64748b; margin: 0 0 3px; }
 .tip { background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 5px 8px; margin-top: 5px; font-size: 9.5pt; color: #78350f; }
 .cannot { background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 8px 10px; break-inside: avoid; }
+.contact { display: flex; align-items: center; gap: 10px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 10px; margin-top: 10px; width: fit-content; break-inside: avoid; font-size: 9pt; }
+.contact img { width: 64px; height: 64px; }
+.contact p { margin: 0; }
 .foot { font-size: 8.5pt; color: #94a3b8; margin-top: 8px; }
 /* short version: compact two-column tasks */
 .short { font-size: 8.8pt; line-height: 1.35; }
@@ -182,6 +201,7 @@ const FaqPage = () => (
         <div>{f.a}</div>
       </div>
     ))}
+    <Contact />
   </div>
 );
 
@@ -191,6 +211,7 @@ const ShortDoc = () => (
       <h1>RxNexus — คู่มือแยกตามตำแหน่ง (ฉบับย่อ)</h1>
       <p className="foot" style={{ marginTop: 0, marginBottom: 10 }}>ระบบจองยาเวชภัณฑ์สำรอง &amp; เคมีบำบัด · Bangkok Hospital Pattaya · ปรับปรุง {thaiDate()}</p>
       <Overview withRoles />
+      <Contact />
     </div>
     {ROLE_ORDER.map((k) => <RolePage key={k} k={k} g={ROLE_GUIDES[k]} short />)}
   </div>
@@ -216,6 +237,7 @@ const FullDoc = () => (
       <p className="foot" style={{ marginTop: 14 }}>
         สารบัญ: ภาพรวม · พยาบาล / แพทย์ · เภสัชกร · คลังยา · Admin · ปัญหาที่พบบ่อย
       </p>
+      <Contact />
     </div>
     <div className="page"><Overview withRoles={false} /></div>
     {ROLE_ORDER.map((k) => <RolePage key={k} k={k} g={ROLE_GUIDES[k]} short={false} />)}
